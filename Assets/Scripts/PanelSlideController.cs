@@ -19,7 +19,7 @@ namespace Daima
             public float offsetX;   // 散开时的位移量（左为负、右为正）
         }
 
-        static readonly int[] Pages = { 1, 2 };
+        static readonly int[] Pages = { 1, 2, 4, 5 };
 
         const float Duration = 1.2f;   // 散开/收拢动画时长（秒）
         const float CenterHalfWidth = 0.15f;    // 屏幕宽度的比例
@@ -59,8 +59,9 @@ namespace Daima
 
                 if (main == null) continue;
 
-                Add(main.Find("Canvas left" + n), -1f);
-                Add(main.Find("Canvas right" + n), 1f);
+                AddPanel(main.Find("Canvas left" + n), -1f);
+                AddPanel(main.Find("Canvas right" + n), 1f);
+                AddDecorImages(main);
             }
 
             Button[] buttons = FindObjectsOfType<Button>(true);
@@ -72,6 +73,33 @@ namespace Daima
                 if (n <= 0 || !HasPage(n)) continue;
 
                 button.onClick.AddListener(Restore);
+            }
+        }
+
+        void AddPanel(Transform t, float dirHint)
+        {
+            if (t == null) return;
+            RectTransform rect = t as RectTransform;
+            if (rect == null) return;
+
+            // 散开方向由面板当前实际位置决定：偏左向左散开、偏右向右散开；
+            // 正好居中(如 main1/2/5 在 x=960)时用传入的左右提示，避免歧义。
+            // 不再强制改到 x=960——main4 的面板本来就停靠在两侧(x=-379/2301)。
+            float x = rect.anchoredPosition.x;
+            float dir = Mathf.Abs(x - 960f) > 1f ? Mathf.Sign(x - 960f) : dirHint;
+            Add(rect, dir);
+        }
+
+        void AddDecorImages(Transform main)
+        {
+            for (int i = 0; i < main.childCount; i++)
+            {
+                Transform child = main.GetChild(i);
+                if (!child.name.StartsWith("Image", System.StringComparison.Ordinal)) continue;
+
+                RectTransform rect = child as RectTransform;
+                if (rect == null) continue;
+                Add(rect, rect.anchoredPosition.x < 0f ? -1f : 1f);
             }
         }
 

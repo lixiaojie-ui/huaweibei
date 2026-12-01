@@ -104,8 +104,10 @@ namespace Daima
         public static Color WarningColor(string value)
         {
             if (string.IsNullOrEmpty(value)) return MutedColor;
-            if (value.Contains("库存不足")) return Danger;
-            if (value.Contains("临近交货")) return Warn;
+            if (value.Contains("库存不足") || value.Contains("逾期") || value.Contains("缺料"))
+                return Danger;
+            if (value.Contains("临近交货") || value.Contains("临近"))
+                return Warn;
             return MutedColor;
         }
     }

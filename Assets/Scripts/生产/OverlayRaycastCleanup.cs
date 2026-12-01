@@ -26,10 +26,10 @@ namespace Daima
                 {
                     if (graphic == null || !graphic.raycastTarget) continue;
 
-                    // 有交互职能的保留：按钮/滑块等在 Selectable 上，滚动区域在 ScrollRect 上
-                    if (graphic.GetComponentInParent<Selectable>() != null) continue;
-                    if (graphic.GetComponentInParent<ScrollRect>() != null) continue;
-                    if (graphic.GetComponentInParent<EventTrigger>() != null) continue;
+                    // 有交互职能的保留：按钮/滑块等在 Selectable 上，滚动区域在 ScrollRect 上。
+                    // 这里必须连同“当前未激活”的父级一起检查：导航环启动时可能还是隐藏状态，
+                    // 用 GetComponentInParent 不带 includeInactive 会漏掉按钮，把导航的 Raycast 关掉。
+                    if (HasInteractiveParent(graphic)) continue;
 
                     graphic.raycastTarget = false;
                     disabled++;
@@ -37,6 +37,20 @@ namespace Daima
             }
 
             Debug.Log("[OverlayRaycastCleanup] 关闭了 " + disabled + " 个装饰 UI 的 Raycast。");
+        }
+
+        /// <summary>自身或任意父级是否具备交互职责（忽略激活状态）。</summary>
+        static bool HasInteractiveParent(Graphic graphic)
+        {
+            Transform t = graphic != null ? graphic.transform : null;
+            while (t != null)
+            {
+                if (t.GetComponent<Selectable>() != null) return true;
+                if (t.GetComponent<ScrollRect>() != null) return true;
+                if (t.GetComponent<EventTrigger>() != null) return true;
+                t = t.parent;
+            }
+            return false;
         }
     }
 }

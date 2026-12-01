@@ -15,12 +15,15 @@ namespace Daima
         public Text[] rowValues = new Text[0];
         public float uiScale = 1f;
 
-        const float PadX = 11f;
-        const float PadY = 8f;
+        const float PadX = 7f;
+        const float PadY = 5f;
         const float TitleHeight = 16f;
         const float TitleGap = 4f;
         const float RowHeight = 19f;
         const float Gap = 18f;
+        const float BoxWidth = 226f;
+        const float BoxHeight = 100f;
+        const int FontSize = 16;   // 对应设计稿字号 12（FontScale 1.35 后约 16px）
 
         public void Show(string titleText, string[] labels, string[] values, string[] valueColors, Vector2 screenPosition)
         {
@@ -32,11 +35,16 @@ namespace Daima
             if (title != null)
             {
                 title.text = titleText;
+                title.fontSize = FontSize;
                 title.gameObject.SetActive(!string.IsNullOrEmpty(titleText));
             }
 
             int count = Mathf.Min(labels != null ? labels.Length : 0, rowLabels.Length);
-            float maxRowWidth = 0f;
+            for (int i = 0; i < rowLabels.Length; i++)
+            {
+                if (rowLabels[i] != null) rowLabels[i].fontSize = FontSize;
+                if (rowValues[i] != null) rowValues[i].fontSize = FontSize;
+            }
 
             float padX = PadX * uiScale;
             float padY = PadY * uiScale;
@@ -44,6 +52,8 @@ namespace Daima
             float titleGap = TitleGap * uiScale;
             float rowH = RowHeight * uiScale;
             float gap = Gap * uiScale;
+            float width = BoxWidth * uiScale;
+            float height = BoxHeight * uiScale;
 
             for (int i = 0; i < rowLabels.Length; i++)
             {
@@ -57,16 +67,7 @@ namespace Daima
 
                 Color c = ParseColor(valueColors != null && i < valueColors.Length ? valueColors[i] : "#eaf6ff");
                 rowValues[i].color = c;
-
-                float lw = rowLabels[i].preferredWidth;
-                float vw = rowValues[i].preferredWidth;
-                maxRowWidth = Mathf.Max(maxRowWidth, lw + gap + vw);
             }
-
-            float titleWidth = title != null && title.gameObject.activeSelf ? title.preferredWidth : 0f;
-            float width = Mathf.Max(96f * uiScale, padX * 2f + Mathf.Max(maxRowWidth, titleWidth));
-            float height = padY * 2f + (title != null && title.gameObject.activeSelf ? titleH + titleGap : 0f)
-                           + count * rowH;
 
             root.sizeDelta = new Vector2(width, height);
             if (background != null)
@@ -98,9 +99,9 @@ namespace Daima
             }
 
             Vector2 half = canvasRect.rect.size * 0.5f;
-            Vector2 pos = local + new Vector2(14f * uiScale, -14f * uiScale);
-            pos.x = Mathf.Clamp(pos.x, -half.x + 4f, half.x - width - 4f);
-            pos.y = Mathf.Clamp(pos.y, -half.y + height + 4f, half.y - 4f);
+            Vector2 pos = local + new Vector2(30f * uiScale, -40f * uiScale);
+            pos.x = Mathf.Clamp(pos.x, -half.x + 2f, half.x - width - 2f);
+            pos.y = Mathf.Clamp(pos.y, -half.y + height + 2f, half.y - 2f);
             root.anchoredPosition = pos;
         }
 

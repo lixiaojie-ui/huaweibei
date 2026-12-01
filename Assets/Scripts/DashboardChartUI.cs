@@ -134,7 +134,9 @@ namespace Daima
 
             Vector2 size = panel.sizeDelta;
             Rect area = bounds.rect;
-            Vector2 position = local + new Vector2(14f, -14f);
+
+            // 固定放在鼠标右下角，靠左侧/下方时只做最小位移，保证不越界
+            Vector2 position = new Vector2(local.x + 30f, local.y - 40f);
 
             position.x = Mathf.Clamp(position.x, area.xMin + 2f, area.xMax - size.x - 2f);
             position.y = Mathf.Clamp(position.y, area.yMin + size.y + 2f, area.yMax - 2f);

@@ -16,6 +16,11 @@ namespace Daima
         Canvas canvas;
         RectTransform canvasRect;
 
+        [Header("可调（订单表格等大尺寸提示用）")]
+        public int fontSize = 12;
+        public float panelWidth = 250f;
+        public float lineHeight = 18f;
+
         public void Build(Canvas targetCanvas)
         {
             canvas = targetCanvas;
@@ -25,7 +30,7 @@ namespace Daima
             panel.anchorMin = new Vector2(0.5f, 0.5f);
             panel.anchorMax = new Vector2(0.5f, 0.5f);
             panel.pivot = new Vector2(0f, 1f);
-            panel.sizeDelta = new Vector2(250f, 116f);
+            panel.sizeDelta = new Vector2(panelWidth, 116f);
             gameObject.layer = targetCanvas.gameObject.layer;
 
             var background = gameObject.AddComponent<Image>();
@@ -44,7 +49,7 @@ namespace Daima
 
             label = textGo.AddComponent<Text>();
             label.font = LoadFont();
-            label.fontSize = 12;
+            label.fontSize = fontSize;
             label.color = new Color(0.905f, 0.950f, 0.980f);
             label.alignment = TextAnchor.UpperLeft;
             label.horizontalOverflow = HorizontalWrapMode.Wrap;
@@ -65,7 +70,7 @@ namespace Daima
             for (int i = 0; i < content.Length; i++)
                 if (content[i] == '\n') lines++;
 
-            panel.sizeDelta = new Vector2(250f, 26f + lines * 18f);
+            panel.sizeDelta = new Vector2(panelWidth, 26f + lines * lineHeight);
             gameObject.SetActive(true);
             panel.SetAsLastSibling();
 
@@ -125,15 +130,25 @@ namespace Daima
             Transform stockChart = FindChart("物料库存趋势", "Image5");
             Transform agvChart = FindChart("AGV实时调度", "Image2");
 
-            // Image2 在 Canvas left，Image3~5 在 Canvas right，各自用所属 Canvas 的提示框
-            ChartHoverTooltipView leftView = CreateView(agvChart);
+            // 左侧「生产计划排程」设备阵列
+            Transform equipChart = FindDeep("Image-生产计划排程甘特图", null);
+
+            EnsureProbe();
+
+            // 每个图表用自己所属 Canvas 的提示框，避免挂了别的（已隐藏）Canvas 导致提示框看不见
+            ChartHoverTooltipView agvView = CreateView(agvChart);
+            // 设备阵列提示框字号放大 50%
+            ChartHoverTooltipView equipView = CreateView(equipChart, 1.5f);
 
             Transform rightChart = loadChart != null ? loadChart :
                 (routeChart != null ? routeChart : stockChart);
             ChartHoverTooltipView rightView = CreateView(rightChart);
 
-            if (leftView != null && agvChart != null)
-                BuildAgvChart(agvChart, leftView);
+            if (agvView != null && agvChart != null)
+                BuildAgvChart(agvChart, agvView);
+
+            if (equipView != null && equipChart != null)
+                BuildEquipChart(equipChart, equipView);
 
             if (rightView != null)
             {
@@ -143,17 +158,73 @@ namespace Daima
             }
         }
 
-        static ChartHoverTooltipView CreateView(Transform chart)
+        static ChartHoverProbe probe;
+        static Canvas tooltipCanvas;
+
+        /// <summary>
+        /// 提示框统一挂在一个置顶的 Overlay Canvas 上，
+        /// 避免挂到页面里的嵌套 Canvas 后被卡片或 3D 背景盖住。
+        /// </summary>
+        static Canvas GetTooltipCanvas(Transform chart)
+        {
+            if (tooltipCanvas != null) return tooltipCanvas;
+
+            Canvas srcCanvas = chart.GetComponentInParent<Canvas>();
+            if (srcCanvas == null) return null;
+
+            var go = new GameObject("__ChartTooltipCanvas", typeof(RectTransform));
+            Object.DontDestroyOnLoad(go);
+
+            tooltipCanvas = go.AddComponent<Canvas>();
+            tooltipCanvas.renderMode = RenderMode.ScreenSpaceOverlay;
+            tooltipCanvas.overrideSorting = true;
+            tooltipCanvas.sortingOrder = 500;
+
+            CanvasScaler srcScaler = srcCanvas.GetComponent<CanvasScaler>();
+            if (srcScaler == null) srcScaler = srcCanvas.GetComponentInParent<CanvasScaler>();
+
+            CanvasScaler scaler = go.AddComponent<CanvasScaler>();
+            if (srcScaler != null)
+            {
+                scaler.uiScaleMode = srcScaler.uiScaleMode;
+                scaler.referenceResolution = srcScaler.referenceResolution;
+                scaler.screenMatchMode = srcScaler.screenMatchMode;
+                scaler.matchWidthOrHeight = srcScaler.matchWidthOrHeight;
+            }
+            else
+            {
+                scaler.uiScaleMode = CanvasScaler.ScaleMode.ScaleWithScreenSize;
+                scaler.referenceResolution = new Vector2(1920f, 1080f);
+                scaler.screenMatchMode = CanvasScaler.ScreenMatchMode.MatchWidthOrHeight;
+                scaler.matchWidthOrHeight = 0.5f;
+            }
+
+            return tooltipCanvas;
+        }
+
+        static void EnsureProbe()
+        {
+            if (probe != null) return;
+
+            var go = new GameObject("__ChartHoverProbe");
+            Object.DontDestroyOnLoad(go);
+            probe = go.AddComponent<ChartHoverProbe>();
+        }
+
+        static ChartHoverTooltipView CreateView(Transform chart, float scale = 1f)
         {
             if (chart == null) return null;
 
-            Canvas canvas = chart.GetComponentInParent<Canvas>();
+            Canvas canvas = GetTooltipCanvas(chart);
             if (canvas == null) return null;
 
             var go = new GameObject("__ChartHoverTooltip", typeof(RectTransform));
             go.transform.SetParent(canvas.transform, false);
 
             var view = go.AddComponent<ChartHoverTooltipView>();
+            view.fontSize = Mathf.RoundToInt(12f * scale);
+            view.panelWidth = 250f * scale;
+            view.lineHeight = 18f * scale;
             view.Build(canvas);
             return view;
         }
@@ -232,6 +303,77 @@ namespace Daima
         }
 
         // ------------------------------------------------------------------ Image3
+
+        // ------------------------------------------------------------------ 生产计划排程
+
+        /// <summary>设备阵列：每个设备块悬停显示工段、状态、当前订单等信息。</summary>
+        static void BuildEquipChart(Transform root, ChartHoverTooltipView view)
+        {
+            var blocks = new List<Graphic>();
+            Graphic[] all = root.GetComponentsInChildren<Graphic>(true);
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Graphic g = all[i];
+                if (g == null) continue;
+                if (!g.gameObject.name.StartsWith("Eq")) continue;
+                blocks.Add(g);
+            }
+
+            for (int i = 0; i < blocks.Count; i++)
+            {
+                string code = "设备";
+                Transform codeNode = blocks[i].transform.Find("Code");
+                if (codeNode != null)
+                {
+                    Text txt = codeNode.GetComponent<Text>();
+                    if (txt != null) code = txt.text.Trim();
+                }
+
+                AddHover(blocks[i], view, EquipContent(code));
+            }
+        }
+
+        static string EquipContent(string code)
+        {
+            string type = "设备";
+            string section = "生产现场";
+
+            if (code.StartsWith("T")) { type = "投料机"; section = "原料与前处理"; }
+            else if (code.StartsWith("F")) { type = "发酵罐"; section = "一混配料与发酵"; }
+            else if (code.StartsWith("H")) { type = "混合机"; section = "二混配料与混合"; }
+            else if (code.StartsWith("D")) { type = "烘干机"; section = "烘干包装与码垛"; }
+            else if (code.StartsWith("P")) { type = "包装机"; section = "烘干包装与码垛"; }
+            else if (code.StartsWith("S")) { type = "码垛机"; section = "烘干包装与码垛"; }
+            else if (code.StartsWith("A")) { type = "空压机"; section = "动力控制与环保"; }
+            else if (code.StartsWith("E")) { type = "配电柜"; section = "动力控制与环保"; }
+            else if (code.StartsWith("W")) { type = "环保设备"; section = "动力控制与环保"; }
+
+            string title = code + " " + type;
+
+            switch (code)
+            {
+                case "T4":
+                    return title + "\n工段 " + section +
+                        "\n状态 待机\n待机原因 等料\n已待机 0.6 小时\n下一批次 11:30";
+
+                case "F5":
+                    return title + "\n工段 " + section +
+                        "\n状态 检修\n故障 搅拌轴承异响\n已停机 1.5 小时\n影响产量 4 t";
+
+                case "S1":
+                    return title + "\n工段 " + section +
+                        "\n状态 待机\n待机原因 前端无成品\n已待机 0.3 小时";
+            }
+
+            int idx = 1;
+            if (code.Length > 1) int.TryParse(code.Substring(1), out idx);
+            if (idx < 1) idx = 1;
+
+            return title + "\n工段 " + section +
+                "\n状态 运行中\n当前订单 SO-11" + (10 + idx) +
+                "\n连续运行 3." + (idx % 5) + " 小时\n今日产量 " + (8 + idx) + " t";
+        }
 
         static void BuildLoadChart(Transform root, ChartHoverTooltipView view)
         {

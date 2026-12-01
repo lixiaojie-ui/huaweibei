@@ -129,6 +129,7 @@ namespace Daima
         int hoverZone = -1;
         bool tableOpen;
         bool initialized;
+        float nextPulsePaint;
 
         static readonly Color TRANSPARENT = new Color(0f, 0f, 0f, 0f);
         static readonly Color ACCENT = new Color(0.310f, 0.788f, 0.941f, 1f);      // #4fc9f0
@@ -313,6 +314,17 @@ namespace Daima
         void RememberSize(RectTransform rt)
         {
             if (rt != null && !finalSize.ContainsKey(rt)) finalSize[rt] = rt.sizeDelta;
+        }
+
+        /// <summary>
+        /// 运行时接口数据改写柱/填充条尺寸后调用：同步写入 finalSize，
+        /// 这样入场动画与切页动画（会按 finalSize 还原）不会把新尺寸覆盖回场景旧值。
+        /// </summary>
+        public void SyncLayoutSize(RectTransform rt, Vector2 size)
+        {
+            if (rt == null) return;
+            rt.sizeDelta = size;
+            finalSize[rt] = size;
         }
 
         void RememberScale(RectTransform rt)
@@ -581,9 +593,23 @@ namespace Daima
             AnimateNav(dt);
             AnimateTableButtons(dt);
 
-            float pulse = 0.55f + 0.45f * (0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * Mathf.PI * 2f / 1.8f));
-            for (int i = 0; i < faultIcons.Count; i++)
-                if (faultIcons[i] != null) faultIcons[i].alpha = pulse;
+            // 故障图标呼吸：每帧改 CanvasGroup 也会让整块 Canvas 重建，降到 10Hz
+            if (Time.unscaledTime >= nextPulsePaint)
+            {
+                nextPulsePaint = Time.unscaledTime + 0.1f;
+
+                float pulse = 0.55f + 0.45f * (0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * Mathf.PI * 2f / 1.8f));
+                for (int i = 0; i < faultIcons.Count; i++)
+                    if (faultIcons[i] != null) faultIcons[i].alpha = pulse;
+            }
+        }
+
+        static bool NearlyEqual(Color a, Color b)
+        {
+            return Mathf.Abs(a.r - b.r) < 0.002f &&
+                   Mathf.Abs(a.g - b.g) < 0.002f &&
+                   Mathf.Abs(a.b - b.b) < 0.002f &&
+                   Mathf.Abs(a.a - b.a) < 0.002f;
         }
 
         void AnimateNav(float dt)
@@ -629,13 +655,37 @@ namespace Daima
                     targetShift = 0f;
                 }
 
-                navFill[i] = Color.Lerp(navFill[i], fill, k);
-                navFill2[i] = Color.Lerp(navFill2[i], fill2, k);
-                navBorder[i] = Color.Lerp(navBorder[i], border, k);
-                navLabelColor[i] = Color.Lerp(navLabelColor[i], label, k);
-                navIdxColor[i] = Color.Lerp(navIdxColor[i], idx, k);
-                navAccentColor[i] = Color.Lerp(navAccentColor[i], accent, k);
-                navShift[i] = Mathf.Lerp(navShift[i], targetShift, k);
+                bool changed = false;
+
+                Color nextFill = Color.Lerp(navFill[i], fill, k);
+                Color nextFill2 = Color.Lerp(navFill2[i], fill2, k);
+                Color nextBorder = Color.Lerp(navBorder[i], border, k);
+                Color nextLabel = Color.Lerp(navLabelColor[i], label, k);
+                Color nextIdx = Color.Lerp(navIdxColor[i], idx, k);
+                Color nextAccent = Color.Lerp(navAccentColor[i], accent, k);
+                float nextShift = Mathf.Lerp(navShift[i], targetShift, k);
+
+                if (!NearlyEqual(nextFill, navFill[i]) ||
+                    !NearlyEqual(nextFill2, navFill2[i]) ||
+                    !NearlyEqual(nextBorder, navBorder[i]) ||
+                    !NearlyEqual(nextLabel, navLabelColor[i]) ||
+                    !NearlyEqual(nextIdx, navIdxColor[i]) ||
+                    !NearlyEqual(nextAccent, navAccentColor[i]) ||
+                    Mathf.Abs(nextShift - navShift[i]) > 0.05f)
+                {
+                    changed = true;
+                }
+
+                navFill[i] = nextFill;
+                navFill2[i] = nextFill2;
+                navBorder[i] = nextBorder;
+                navLabelColor[i] = nextLabel;
+                navIdxColor[i] = nextIdx;
+                navAccentColor[i] = nextAccent;
+                navShift[i] = nextShift;
+
+                // 颜色已经收敛时不再写控件，避免整块 Canvas 每帧重建
+                if (!changed) continue;
 
                 if (navBg[i] != null)
                 {
@@ -671,9 +721,20 @@ namespace Daima
                              : hover ? RGBA(79, 201, 240, 0.55f) : RGBA(79, 201, 240, 0.28f);
                 Color text = open ? GREEN : hover ? Color.white : new Color(0.498f, 0.847f, 1f, 1f);
 
-                btnFill[i] = Color.Lerp(btnFill[i], fill, k);
-                btnBorder[i] = Color.Lerp(btnBorder[i], border, k);
-                btnTextColor[i] = Color.Lerp(btnTextColor[i], text, k);
+                Color nextFill = Color.Lerp(btnFill[i], fill, k);
+                Color nextBorder = Color.Lerp(btnBorder[i], border, k);
+                Color nextText = Color.Lerp(btnTextColor[i], text, k);
+
+                bool changed = !NearlyEqual(nextFill, btnFill[i]) ||
+                               !NearlyEqual(nextBorder, btnBorder[i]) ||
+                               !NearlyEqual(nextText, btnTextColor[i]);
+
+                btnFill[i] = nextFill;
+                btnBorder[i] = nextBorder;
+                btnTextColor[i] = nextText;
+
+                // 颜色已经收敛时不再写控件，避免整块 Canvas 每帧重建
+                if (!changed) continue;
 
                 if (tableBtns[i] != null)
                 {
@@ -800,12 +861,14 @@ namespace Daima
         void HideAllHover()
         {
             HideEnergyHover();
-            for (int i = 0; i < anims.Length; i++)
+
+            if (anims != null)
             {
-                HideBarHover(i);
+                for (int i = 0; i < anims.Length; i++) HideBarHover(i);
             }
-            HideTooltip(tooltipLeft);
-            HideTooltip(tooltipRight);
+
+            if (tooltipLeft != null) HideTooltip(tooltipLeft);
+            if (tooltipRight != null) HideTooltip(tooltipRight);
         }
 
         // ============================================================ 图表提示
