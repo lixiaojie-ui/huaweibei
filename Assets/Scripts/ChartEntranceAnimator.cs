@@ -14,6 +14,10 @@ namespace Daima
     /// </summary>
     public class ChartEntranceAnimator : MonoBehaviour
     {
+        // 切页动画统一由 TilePanelSwitcher 在切页时调用 PlayPage 触发。
+        // 之前这里还会自动挂一个 PageAnimationWatcher，页面激活时又播一次，
+        // 每次切页要收集两遍整页元素、动画互相打断，切页明显更卡，已停用。
+        // static void InstallWatcher() { ... }
         [Header("单根柱子/进度条的动画时长")]
         public float growDuration = 1.0f;
 
@@ -21,24 +25,24 @@ namespace Daima
         public float stagger = 0.09f;
 
         [Header("开始前的延迟")]
-        public float startDelay = 0.2f;
+        public float startDelay = 0.1f;
 
         [Header("圆环动画时长")]
-        public float ringDuration = 1.3f;
+        public float ringDuration = 1f;
 
         [Header("圆环之间的间隔")]
-        public float ringStagger = 0.16f;
+        public float ringStagger = 0.12f;
 
         [Header("横向条的生长时长/间隔（安环能耗页）")]
-        public float flatBarDuration = 0.65f;
-        public float flatBarStagger = 0.05f;
+        public float flatBarDuration = 0.5f;
+        public float flatBarStagger = 0.04f;
 
         [Header("热力格弹出时长/间隔（安环能耗页）")]
-        public float cellDuration = 0.35f;
-        public float cellStagger = 0.012f;
+        public float cellDuration = 0.3f;
+        public float cellStagger = 0.008f;
 
         [Header("折线逐段绘制间隔（安环能耗页）")]
-        public float segmentStagger = 0.015f;
+        public float segmentStagger = 0.008f;
 
         // 第一次播放时记录原始尺寸/位置/透明度，之后切页回来仍然使用同一套原始值
         readonly Dictionary<RectTransform, Vector2> barSize = new Dictionary<RectTransform, Vector2>();
@@ -79,6 +83,13 @@ namespace Daima
             StartCoroutine(PlayRoutine(page));
         }
 
+        /// <summary>动画节拍：每 2 帧刷新一次，整页 Canvas 重建次数减半，肉眼几乎无差别。</summary>
+        static IEnumerator AnimFrame()
+        {
+            int frames = (Time.frameCount & 1) == 1 ? 2 : 1;
+            while (frames-- > 0) { yield return null; }
+        }
+
         /// <summary>延后一帧再开始：main1 右侧图表是运行时生成的，等它们构建完成后再收集元素。</summary>
         IEnumerator PlayRoutine(Transform page)
         {
@@ -93,9 +104,13 @@ namespace Daima
             if (pageIndex == 2)
             {
                 StartCoroutine(ChargeEnergyRings(page));
-                StartCoroutine(GrowFlatBars(page));
+                // 注意：第一根柱子叫 Bar（大写），必须和其余 bar 放在同一个协程里，并且同时生长
+                StartCoroutine(GrowFlatBars(page, new[] { "bar", "fn", "rw", "sc", "kpiBar", "span", "Bar" }, true));
                 StartCoroutine(PopElements(page, "cell", true, 0f));
                 StartCoroutine(DrawSegments(page));
+
+                // 综合达成率走势面积图 + 设备维修效率分段：图形淡入（文字不动）
+                StartCoroutine(FadePrefixes(page, new[] { "trendArea", "seg", "repSeg" }, 0f));
             }
 
             // 主界面（main1）：右侧「产能缺口」堆叠柱逐节生长、产能基准线绘制、数值标签淡入
@@ -104,10 +119,292 @@ namespace Daima
                 StartCoroutine(GrowFlatBars(page, new[] { "BarSeg" }));
                 StartCoroutine(DrawSegments(page, "CapacityLine"));
                 StartCoroutine(FadePrefixes(page, new[] { "BarValue", "GapValue", "GapTotal", "GapCap", "CapacityLabel" }, 0.35f));
+                StartCoroutine(EquipSweep(page));
+            }
+
+            // 质量检测（main4）：只做图表图形，文字和表格不做动画
+            if (pageIndex == 4)
+            {
+                // 质量总览环形：一边旋转一边充能
+                StartCoroutine(SpinRings(page, 0f));
+                // 实时批次柱：从下往上生长
+                StartCoroutine(GrowScale(page, new[] { "qdRtBar" }, false));
+                // 雷达图整体弹出；雷达点和雷达面(qdRadarDot/qdRadarActual)保持不动
+                StartCoroutine(PopElements(page, "qdRadarPlot", true, 0.05f));
+                StartCoroutine(FadePrefixes(page, new[]
+                {
+                    "qdTrLine", "qdRadarGrid", "qdMxCell"
+                }, 0f));
+            }
+            // 安环能耗（main5）：柱状、占比/环比/设施条、趋势面积图按图形生长
+            if (pageIndex == 5)
+            {
+                StartCoroutine(GrowScale(page, new[] { "mBarNow", "mBarPrev" }, false));
+                StartCoroutine(GrowScale(page, new[] { "mMixSeg", "mChangeFill", "mBulletFill" }, true));
+                StartCoroutine(GrowScale(page, new[] { "mEnergyArea", "mEnergyLine" }, false));
+
+                // 右面板 6 张卡：bc/bp 柱子从下到上，sh 逐个出现，mcFill 从左到右
+                StartCoroutine(GrowVertical(page, new[] { "bc", "bp" }));
+                StartCoroutine(FadePrefixes(page, new[] { "sh" }, 0.1f));
+                StartCoroutine(GrowScale(page, new[] { "mcFill" }, true));
             }
         }
 
-        /// <summary>从 "Canvas mainN" 取出页序号。</summary>
+        /// <summary>
+        /// 主界面设备阵列：色块按横向位置从左到右依次淡入，形成扫描式进场。
+        /// 只处理色块填充与描边，文字保持静态不参与动画。
+        /// </summary>
+        IEnumerator EquipSweep(Transform root)
+        {
+            if (root == null) yield break;
+
+            // 只对设备方块做淡入，文字、图例方块、状态点都不参与动画
+            string[] prefixes = { "Eq" };
+            var targets = new List<Graphic>();
+            Graphic[] all = root.GetComponentsInChildren<Graphic>(true);
+
+            for (int i = 0; i < all.Length; i++)
+            {
+                Graphic g = all[i];
+                if (g == null) continue;
+
+                string n = g.gameObject.name;
+                for (int k = 0; k < prefixes.Length; k++)
+                {
+                    if (n.StartsWith(prefixes[k])) { targets.Add(g); break; }
+                }
+            }
+            if (targets.Count == 0) yield break;
+
+            int count = targets.Count;
+            Color[] fill = new Color[count];
+            Color[] border = new Color[count];
+            bool[] hasBorder = new bool[count];
+            float[] xs = new float[count];
+            float minX = float.MaxValue;
+            float maxX = float.MinValue;
+
+            for (int i = 0; i < count; i++)
+            {
+                Graphic g = targets[i];
+                fill[i] = g.color;
+
+                UIRoundRect rr = g as UIRoundRect;
+                if (rr != null && rr.borderWidth > 0f)
+                {
+                    border[i] = rr.borderColor;
+                    hasBorder[i] = true;
+                }
+
+                xs[i] = g.rectTransform.anchoredPosition.x;
+                minX = Mathf.Min(minX, xs[i]);
+                maxX = Mathf.Max(maxX, xs[i]);
+            }
+
+            const float window = 0.55f;
+            const float duration = 0.34f;
+
+            for (int i = 0; i < count; i++) PaintEquip(i, 0f);
+
+            yield return new WaitForSeconds(startDelay);
+
+            float total = window + duration;
+            float elapsed = 0f;
+
+            while (elapsed < total)
+            {
+                elapsed += Time.deltaTime;
+
+                for (int i = 0; i < count; i++)
+                {
+                    float delay = (maxX - minX) > 0.01f
+                        ? Mathf.InverseLerp(minX, maxX, xs[i]) * window
+                        : 0f;
+                    PaintEquip(i, EaseOutCubic(Mathf.Clamp01((elapsed - delay) / duration)));
+                }
+
+                yield return AnimFrame();
+            }
+
+            for (int i = 0; i < count; i++) PaintEquip(i, 1f);
+
+            // 按进度设置填充与描边的透明度，文字颜色不受影响
+            void PaintEquip(int i, float e)
+            {
+                Graphic g = targets[i];
+                if (g == null) return;
+
+                Color c = fill[i];
+                g.color = new Color(c.r, c.g, c.b, c.a * e);
+
+                if (!hasBorder[i]) return;
+
+                UIRoundRect rr = g as UIRoundRect;
+                if (rr == null) return;
+
+                Color b = border[i];
+                rr.borderColor = new Color(b.r, b.g, b.b, b.a * e);
+                rr.SetVerticesDirty();
+            }
+        }
+
+        /// <summary>用缩放做图形入场（不改尺寸/位置，结束一定回到 1，不影响布局）。</summary>
+        IEnumerator GrowScale(Transform root, string[] prefixes, bool horizontal)
+        {
+            List<RectTransform> candidates = CollectPrefixGraphics(root, prefixes);
+            var list = new List<RectTransform>();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                // 文字不参与缩放，避免把字拉变形
+                if (candidates[i] != null && candidates[i].GetComponent<Text>() == null) list.Add(candidates[i]);
+            }
+            if (list.Count == 0) yield break;
+
+            yield return new WaitForSeconds(startDelay);
+
+            float total = 0.5f;
+            float elapsed = 0f;
+            while (elapsed < total)
+            {
+                elapsed += Time.deltaTime;
+                float e = EaseOutCubic(Mathf.Clamp01(elapsed / total));
+                for (int i = 0; i < list.Count; i++)
+                {
+                    RectTransform rt = list[i];
+                    if (rt == null) continue;
+                    rt.localScale = horizontal
+                        ? new Vector3(Mathf.Max(0.01f, e), 1f, 1f)
+                        : new Vector3(1f, Mathf.Max(0.01f, e), 1f);
+                }
+                yield return AnimFrame();
+            }
+
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] != null) list[i].localScale = Vector3.one;
+            }
+        }
+        /// <summary>质量总览环形：从 -180° 旋转到 0°，同时填充量从 0 充到原值。</summary>
+        IEnumerator SpinRings(Transform root, float extraDelay)
+        {
+            var list = new List<RectTransform>();
+            RectTransform[] all = root.GetComponentsInChildren<RectTransform>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i] == null) continue;
+                if (all[i].name == "qdRingValue" || all[i].name == "qdRingTrack") list.Add(all[i]);
+            }
+            if (list.Count == 0) yield break;
+
+            int n = list.Count;
+            Image[] images = new Image[n];
+            float[] fills = new float[n];
+            Vector3[] rotations = new Vector3[n];
+
+            for (int i = 0; i < n; i++)
+            {
+                if (list[i] == null) continue;
+                images[i] = list[i].GetComponent<Image>();
+                if (images[i] == null) continue;
+
+                // 场景里的环不是 Filled 时，强制改成径向填充，才能做出「从 0 逐渐画满一圈」
+                if (images[i].type != Image.Type.Filled && images[i].sprite != null)
+                {
+                    images[i].type = Image.Type.Filled;
+                    images[i].fillMethod = Image.FillMethod.Radial360;
+                    images[i].fillClockwise = true;
+
+                    if (images[i].name == "qdRingTrack") images[i].fillOrigin = (int)Image.Origin360.Top;
+                }
+
+                fills[i] = images[i].fillAmount;
+                rotations[i] = list[i].localEulerAngles;
+            }
+
+            yield return new WaitForSeconds(startDelay + extraDelay);
+
+            float total = 0.9f;
+            float elapsed = 0f;
+            while (elapsed < total)
+            {
+                elapsed += Time.deltaTime;
+                float e = EaseOutCubic(Mathf.Clamp01(elapsed / total));
+
+                for (int i = 0; i < n; i++)
+                {
+                    RectTransform rt = list[i];
+                    if (rt == null) continue;
+
+                    // 站在原地，从 0 逐渐画满一圈
+                    Image img = images[i];
+                    if (img != null) img.fillAmount = fills[i] * e;
+                }
+                yield return AnimFrame();
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                if (list[i] == null) continue;
+                list[i].localEulerAngles = rotations[i];
+                if (images[i] != null) images[i].fillAmount = fills[i];
+            }
+        }
+
+        /// <summary>竖向柱子从底部长高（按 pivot 计算底边，任何轴心都不会跑位）。</summary>
+        IEnumerator GrowVertical(Transform root, string[] prefixes)
+        {
+            List<RectTransform> candidates = CollectPrefixGraphics(root, prefixes);
+            var list = new List<RectTransform>();
+            for (int i = 0; i < candidates.Count; i++)
+            {
+                RectTransform rt = candidates[i];
+                if (rt == null || rt.GetComponent<Text>() != null) continue;
+                list.Add(rt);
+            }
+            if (list.Count == 0) yield break;
+
+            int n = list.Count;
+            Vector2[] size = new Vector2[n];
+            Vector2[] position = new Vector2[n];
+            float[] pivotY = new float[n];
+
+            for (int i = 0; i < n; i++)
+            {
+                size[i] = list[i].sizeDelta;
+                position[i] = list[i].anchoredPosition;
+                pivotY[i] = list[i].pivot.y;
+            }
+
+            yield return new WaitForSeconds(startDelay);
+
+            float total = 0.55f;
+            float elapsed = 0f;
+            while (elapsed < total)
+            {
+                elapsed += Time.deltaTime;
+                float e = EaseOutCubic(Mathf.Clamp01(elapsed / total));
+
+                for (int i = 0; i < n; i++)
+                {
+                    RectTransform rt = list[i];
+                    if (rt == null) continue;
+
+                    float height = size[i].y * e;
+                    float bottom = position[i].y - pivotY[i] * size[i].y;
+                    rt.sizeDelta = new Vector2(size[i].x, height);
+                    rt.anchoredPosition = new Vector2(position[i].x, bottom + pivotY[i] * height);
+                }
+                yield return AnimFrame();
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                if (list[i] == null) continue;
+                list[i].sizeDelta = size[i];
+                list[i].anchoredPosition = position[i];
+            }
+        }
+
         static int PageIndexOf(string objectName)
         {
             if (string.IsNullOrEmpty(objectName)) return -1;
@@ -122,7 +419,12 @@ namespace Daima
         /// <summary>柱子从底部向上生长（轴心在左上角，所以同步调整 Y 位置保持底边不动）。</summary>
         IEnumerator GrowBars(Transform root)
         {
-            List<RectTransform> bars = Collect(root, "Bar");
+            return GrowBars(root, "Bar");
+        }
+
+        IEnumerator GrowBars(Transform root, string prefix)
+        {
+            List<RectTransform> bars = Collect(root, prefix);
             bars.Sort((a, b) => a.anchoredPosition.x.CompareTo(b.anchoredPosition.x));
             if (bars.Count == 0) yield break;
 
@@ -175,7 +477,7 @@ namespace Daima
                     SetAlpha(rt.GetComponent<Image>(), alpha[i] * e);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < n; i++)
@@ -240,7 +542,7 @@ namespace Daima
                     SetAlpha(rt.GetComponent<Image>(), alpha[i] * e);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < n; i++)
@@ -352,7 +654,7 @@ namespace Daima
                     if (track != null) SetAlpha(track, tracksAlpha[i] * globalE);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < n; i++)
@@ -463,7 +765,7 @@ namespace Daima
                     if (track != null) SetAlpha(track, tracksAlpha[i] * globalE);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < arcs.Count; i++)
@@ -496,6 +798,12 @@ namespace Daima
 
         /// <summary>指定前缀的条形沿主轴生长（主界面堆叠柱用 "BarSeg"）。</summary>
         IEnumerator GrowFlatBars(Transform root, string[] prefixes)
+        {
+            return GrowFlatBars(root, prefixes, false);
+        }
+
+        /// <summary>simultaneous=true 时所有条形同一时刻一起长，不分先后。</summary>
+        IEnumerator GrowFlatBars(Transform root, string[] prefixes, bool simultaneous)
         {
             var all = new List<RectTransform>();
             foreach (string prefix in prefixes)
@@ -535,7 +843,8 @@ namespace Daima
 
             yield return new WaitForSeconds(startDelay);
 
-            float total = flatBarDuration + flatBarStagger * Mathf.Max(0, n - 1);
+            float stagger = simultaneous ? 0f : flatBarStagger;
+            float total = flatBarDuration + stagger * Mathf.Max(0, n - 1);
             float elapsed = 0f;
 
             while (elapsed < total)
@@ -547,7 +856,7 @@ namespace Daima
                     RectTransform rt = all[i];
                     if (rt == null) continue;
 
-                    float t = Mathf.Clamp01((elapsed - flatBarStagger * i) / flatBarDuration);
+                    float t = Mathf.Clamp01((elapsed - stagger * i) / flatBarDuration);
                     float e = EaseOutCubic(t);
 
                     if (IsVertical(size[i]))
@@ -564,7 +873,7 @@ namespace Daima
                     SetAlpha(rt.GetComponent<Image>(), alpha[i] * e);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < n; i++)
@@ -601,7 +910,8 @@ namespace Daima
                 if (!cellScale.ContainsKey(rt))
                 {
                     cellScale[rt] = rt.localScale;
-                    cellAlpha[rt] = image != null ? image.color.a : 1f;
+                    float a = image != null ? image.color.a : 1f;
+                    cellAlpha[rt] = a > 0.05f ? a : 1f;
                 }
 
                 scale[i] = cellScale[rt];
@@ -632,7 +942,7 @@ namespace Daima
                     SetAlpha(rt.GetComponent<Image>(), alpha[i] * e);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < n; i++)
@@ -688,7 +998,7 @@ namespace Daima
                     SetAlpha(rt.GetComponent<Image>(), alpha[i] * e);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < n; i++)
@@ -720,7 +1030,11 @@ namespace Daima
                 if (graphic == null) continue;
 
                 if (!segAlpha.ContainsKey(rt))
-                    segAlpha[rt] = graphic.color.a;
+                {
+                    // 记录原始透明度；若场景里本来就是 0（由数据脚本控制），按 1 处理，避免动画后还是看不见
+                    float original = graphic.color.a;
+                    segAlpha[rt] = original > 0.05f ? original : 1f;
+                }
 
                 alpha[i] = segAlpha[rt];
                 SetGraphicAlpha(graphic, 0f);
@@ -728,7 +1042,8 @@ namespace Daima
 
             yield return new WaitForSeconds(startDelay + extraDelay);
 
-            float total = 0.35f + segmentStagger * Mathf.Max(0, n - 1);
+            float step = Mathf.Min(segmentStagger, 0.7f / Mathf.Max(1, n - 1));
+            float total = 0.35f + step * Mathf.Max(0, n - 1);
             float elapsed = 0f;
 
             while (elapsed < total)
@@ -740,11 +1055,11 @@ namespace Daima
                     RectTransform rt = list[i];
                     if (rt == null) continue;
 
-                    float e = EaseOutCubic(Mathf.Clamp01((elapsed - segmentStagger * i) / 0.35f));
+                    float e = EaseOutCubic(Mathf.Clamp01((elapsed - step * i) / 0.35f));
                     SetGraphicAlpha(rt.GetComponent<Graphic>(), alpha[i] * e);
                 }
 
-                yield return null;
+                yield return AnimFrame();
             }
 
             for (int i = 0; i < n; i++)
@@ -753,6 +1068,64 @@ namespace Daima
                 if (rt == null) continue;
 
                 SetGraphicAlpha(rt.GetComponent<Graphic>(), alpha[i]);
+            }
+        }
+
+        /// <summary>按“完整名字”淡入（不会误伤同前缀的文字，比如 qdRingValueTx）。</summary>
+        IEnumerator FadeExactNames(Transform root, string[] names, float extraDelay)
+        {
+            var list = new List<RectTransform>();
+            RectTransform[] all = root.GetComponentsInChildren<RectTransform>(true);
+            for (int i = 0; i < all.Length; i++)
+            {
+                if (all[i] == null) continue;
+                for (int k = 0; k < names.Length; k++)
+                {
+                    if (all[i].name == names[k]) { list.Add(all[i]); break; }
+                }
+            }
+            if (list.Count == 0) yield break;
+
+            int n = list.Count;
+            float[] alpha = new float[n];
+
+            for (int i = 0; i < n; i++)
+            {
+                RectTransform rt = list[i];
+                Graphic graphic = rt != null ? rt.GetComponent<Graphic>() : null;
+                if (graphic == null) continue;
+
+                if (!segAlpha.ContainsKey(rt)) segAlpha[rt] = graphic.color.a;
+
+                alpha[i] = segAlpha[rt];
+                SetGraphicAlpha(graphic, 0f);
+            }
+
+            yield return new WaitForSeconds(startDelay + extraDelay);
+
+            float total = 0.35f;
+            float elapsed = 0f;
+            while (elapsed < total)
+            {
+                elapsed += Time.deltaTime;
+                for (int i = 0; i < n; i++)
+                {
+                    RectTransform rt = list[i];
+                    Graphic graphic = rt != null ? rt.GetComponent<Graphic>() : null;
+                    if (graphic == null) continue;
+
+                    float e = EaseOutCubic(Mathf.Clamp01(elapsed / 0.35f));
+                    SetGraphicAlpha(graphic, alpha[i] * e);
+                }
+                yield return AnimFrame();
+            }
+
+            for (int i = 0; i < n; i++)
+            {
+                RectTransform rt = list[i];
+                Graphic graphic = rt != null ? rt.GetComponent<Graphic>() : null;
+                if (graphic == null) continue;
+                SetGraphicAlpha(graphic, alpha[i]);
             }
         }
 
@@ -859,6 +1232,53 @@ namespace Daima
         {
             float inv = 1f - t;
             return 1f - inv * inv * inv;
+        }
+    }
+
+    /// <summary>
+    /// 监听页面 Canvas 的激活/关闭，一旦某页被显示就播放图表入场动画。
+    /// 不依赖具体的导航脚本（场景里没有挂 TilePanelSwitcher，所以只能靠这里兜底）。
+    /// </summary>
+    public class PageAnimationWatcher : MonoBehaviour
+    {
+        static readonly string[] PageNames =
+        {
+            "Canvas main1", "Canvas main2", "Canvas main3",
+            "Canvas main4", "Canvas main5", "Canvas main6"
+        };
+
+        Transform[] pages;
+        bool[] lastActive;
+
+        void Awake()
+        {
+            pages = new Transform[PageNames.Length];
+            lastActive = new bool[PageNames.Length];
+
+            Transform[] all = Object.FindObjectsOfType<Transform>(true);
+            for (int i = 0; i < PageNames.Length; i++)
+            {
+                for (int k = 0; k < all.Length; k++)
+                {
+                    if (all[k] != null && all[k].name == PageNames[i]) { pages[i] = all[k]; break; }
+                }
+            }
+        }
+
+        void Update()
+        {
+            for (int i = 0; i < pages.Length; i++)
+            {
+                Transform page = pages[i];
+                if (page == null) continue;
+
+                bool active = page.gameObject.activeInHierarchy;
+                if (active && !lastActive[i])
+                {
+                    ChartEntranceAnimator.PlayPage(page.gameObject);
+                }
+                lastActive[i] = active;
+            }
         }
     }
 }

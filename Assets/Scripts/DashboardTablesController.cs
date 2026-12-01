@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.Globalization;
 using UnityEngine;
@@ -60,6 +61,7 @@ namespace Daima
 
         List<OrderRowData> orders;
         TableView orderView;
+        ChartHoverTooltipView orderCellTooltip;
 
         /// <summary>当前生成的根节点（编辑器做 Undo 时使用）。</summary>
         public IList<RectTransform> GeneratedRoots { get { return generatedRoots; } }
@@ -71,11 +73,46 @@ namespace Daima
             // 运行后必须与编辑器里保存的场景完全一致：
             // 不调用 BuildAll（那会先清空 __Table_ 再按代码重建，导致删掉的元素复活、
             // 手动改过的字号/颜色/间距被覆盖），这里只把接口数据写进已有文字控件。
+            DisableWarningBlinks();
+
+            // 运行前表格保持静态；运行后照常按接口数据动态刷新。
             RefreshRuntimeData();
+            StartCoroutine(AutoRefresh());
+        }
+
+        /// <summary>“库存不足”只显示静态颜色，不做闪烁；即使接口暂时没有数据也不闪。</summary>
+        void DisableWarningBlinks()
+        {
+            if (image1 == null) return;
+
+            WarningBlink[] blinks = image1.GetComponentsInChildren<WarningBlink>(true);
+            for (int i = 0; i < blinks.Length; i++)
+            {
+                if (blinks[i] != null) blinks[i].enabled = false;
+            }
+        }
+
+        /// <summary>每 10 秒重新拉一次 /api/dashboard，原地刷新文字与柱高（不增删对象）。</summary>
+        IEnumerator AutoRefresh()
+        {
+            while (true)
+            {
+                // 接口数据还没到时 1 秒后重试，拿到后按 10 秒刷新
+                yield return new WaitForSecondsRealtime(PlanApiClient.LastSnapshot == null ? 1f : 10f);
+                try
+                {
+                    RefreshRuntimeData();
+                }
+                catch (Exception e)
+                {
+                    Debug.LogWarning("[DashboardTables] 定时刷新失败：" + e.Message);
+                }
+            }
         }
 
         /// <summary>
-        /// 运行时数据刷新：只更新现有控件的文字，不新建、不删除、不改变任何颜色/字号/间距/启用状态。
+        /// 运行时数据刷新：只把接口数据写进现有控件（文字、柱高、圆环比例），
+        /// 不新建、不删除、不重建场景对象，也不改任何颜色/字号/间距/启用状态。
         /// 接口和本地缓存都不可用时直接保持场景原样。
         /// </summary>
         void RefreshRuntimeData()
@@ -83,9 +120,51 @@ namespace Daima
             DashboardSnapshot snapshot = PlanApiClient.LoadSnapshot();
             if (snapshot == null) return;
 
+            // 运行前表格保持静态；运行后照常按接口数据动态刷新（不闪“库存不足”）。
             BindLegacyOrderTable(snapshot.orders, false);
             BindLegacyAgv(snapshot.agv, snapshot.agvAlert, false);
             BindLegacyInventory(snapshot.inventoryKpi, false);
+
+            RefreshRuntimeCharts(snapshot);
+        }
+
+        /// <summary>
+        /// 右侧两张图（Image3 产线日计划/产能缺口、Image4 工序进度）运行时只按接口数据
+        /// 原地更新柱子高度和文字；不销毁、不重建，保证场景里手动调好的样式全部保留。
+        /// 结构对不上时保持场景原样（宁可数据不新，也不改变运行后的画面）。
+        /// </summary>
+        void RefreshRuntimeCharts(DashboardSnapshot snapshot)
+        {
+            // AGV 调度与物料库存是场景里手写的图，运行时给它们补上悬停提示
+            DashboardChartFactory.BindAgvTooltips(image2, snapshot.agv, font);
+            DashboardChartFactory.BindInventoryTooltips(image5, snapshot.inventoryKpi, font);
+
+            if (image3 != null && snapshot.loads != null && snapshot.loads.Count > 0)
+            {
+                if (!DashboardChartFactory.TryUpdateLoadChart(image3, snapshot.loads, snapshot.load))
+                    Debug.LogWarning("[DashboardTables] 场景负荷图的柱子数量与接口数据不一致，已保持场景原样，未重建。", this);
+            }
+
+            if (image4 != null && snapshot.recipes != null && snapshot.recipes.Count > 0)
+            {
+                if (!DashboardChartFactory.TryUpdateRecipeChart(image4, snapshot.recipes))
+                    Debug.LogWarning("[DashboardTables] 场景工序进度图的行数与接口数据不一致，已保持场景原样，未重建。", this);
+            }
+        }
+
+        /// <summary>删掉某个挂载点上由本组件生成的 __Table_ 内容。</summary>
+        static void ClearGenerated(RectTransform target)
+        {
+            if (target == null) return;
+
+            for (int i = target.childCount - 1; i >= 0; i--)
+            {
+                Transform child = target.GetChild(i);
+                if (!child.name.StartsWith(TablePrefix, StringComparison.Ordinal)) continue;
+
+                child.gameObject.SetActive(false);
+                UnityEngine.Object.Destroy(child.gameObject);
+            }
         }
 
         /// <summary>刷新 Image1~Image5 的内容：原手工模块只更新数据，右侧两张图重建。</summary>
@@ -239,6 +318,8 @@ namespace Daima
             if (content == null) content = FindChildRecursive(table, "Content");
             if (content == null) return false;
 
+            EnsureOrderCellTooltip(table.GetComponentInParent<Canvas>());
+
             const float rowHeight = 38f;
             const int maxRows = 20;
 
@@ -252,14 +333,21 @@ namespace Daima
                 if (!used || !row.gameObject.activeSelf) continue;
 
                 OrderRowData data = orders[i];
-                SetLegacyCell(row, "C_订单号", data.orderId, applySceneStyle);
-                SetLegacyCell(row, "C_产品型号", data.model, applySceneStyle);
+                SetLegacyCell(row, "C_订单号", data.orderId, applySceneStyle,
+                              label => "***" + ShortOrderNo(data.orderId));
+                SetLegacyCell(row, "C_产品型号", data.model, applySceneStyle,
+                              label => FitMiddleEllipsis(label, data.model));
                 SetLegacyCell(row, "C_数量", data.quantity.ToString(CultureInfo.InvariantCulture), applySceneStyle);
                 SetLegacyCell(row, "C_交货时间", data.delivery, applySceneStyle);
                 SetLegacyCell(row, "C_库存", data.stock.ToString(CultureInfo.InvariantCulture), applySceneStyle);
                 SetLegacyStatusCell(row, "C_状态", data.status, applySceneStyle);
                 SetLegacyWarningCell(row, "C_预警", data.warning, applySceneStyle);
+
+                BindOrderCellTooltip(row, "C_订单号", "订单号", data.orderId);
+                BindOrderCellTooltip(row, "C_产品型号", "饲料品种", data.model);
             }
+
+            MatchOrderRowFonts(content);
 
             // 自动滚动需要 Content 高于视口：副本都排在可视区下方，
             // 起始画面与编辑器一致，只有滚动时才看得到循环副本。
@@ -272,6 +360,81 @@ namespace Daima
             if (scroll != null) scroll.verticalNormalizedPosition = 1f;
 
             return true;
+        }
+
+        /// <summary>Row_02 往上都跟 Row_01 用同一套字体/字号，运行后也不跑偏。</summary>
+        static void MatchOrderRowFonts(Transform content)
+        {
+            if (content == null) return;
+
+            Transform first = content.Find("Row_01");
+            if (first == null) first = content.Find("Row_1");
+            if (first == null) return;
+
+            Text[] sourceTexts = first.GetComponentsInChildren<Text>(true);
+
+            for (int i = 0; i < content.childCount; i++)
+            {
+                Transform row = content.GetChild(i);
+                if (row == null || row == first) continue;
+                if (!row.name.StartsWith("Row_")) continue;
+                if (row.name.EndsWith("_dup")) continue;
+
+                Text[] targetTexts = row.GetComponentsInChildren<Text>(true);
+                int count = Mathf.Min(sourceTexts.Length, targetTexts.Length);
+
+                for (int k = 0; k < count; k++)
+                    CopyFont(sourceTexts[k], targetTexts[k]);
+            }
+        }
+
+        static void CopyFont(Text source, Text target)
+        {
+            if (source == null || target == null) return;
+
+            target.font = source.font;
+            target.fontSize = source.fontSize;
+            target.fontStyle = source.fontStyle;
+            target.alignment = source.alignment;
+            target.lineSpacing = source.lineSpacing;
+            target.horizontalOverflow = source.horizontalOverflow;
+            target.verticalOverflow = source.verticalOverflow;
+            target.alignByGeometry = source.alignByGeometry;
+            target.resizeTextForBestFit = source.resizeTextForBestFit;
+            target.resizeTextMinSize = source.resizeTextMinSize;
+            target.resizeTextMaxSize = source.resizeTextMaxSize;
+        }
+
+        void EnsureOrderCellTooltip(Canvas canvas)
+        {
+            if (orderCellTooltip != null || canvas == null) return;
+
+            GameObject go = new GameObject("__OrderCellTooltip", typeof(RectTransform));
+            go.transform.SetParent(canvas.transform, false);
+            orderCellTooltip = go.AddComponent<ChartHoverTooltipView>();
+            orderCellTooltip.fontSize = 18;
+            orderCellTooltip.panelWidth = 480f;
+            orderCellTooltip.lineHeight = 24f;
+            orderCellTooltip.Build(canvas);
+        }
+
+        void BindOrderCellTooltip(Transform row, string cellName, string title, string full)
+        {
+            if (orderCellTooltip == null) return;
+
+            Transform cell = row.Find(cellName);
+            if (cell == null) return;
+
+            Image bg = cell.GetComponent<Image>();
+            if (bg == null) return;
+
+            bg.raycastTarget = true;
+
+            ChartHoverTooltipItem item = bg.GetComponent<ChartHoverTooltipItem>();
+            if (item == null) item = bg.gameObject.AddComponent<ChartHoverTooltipItem>();
+
+            item.view = orderCellTooltip;
+            item.content = title + "\n" + full;
         }
 
         /// <summary>
@@ -334,12 +497,14 @@ namespace Daima
             content.sizeDelta = new Vector2(content.sizeDelta.x, span * (copies + 1));
         }
 
-        static void SetLegacyCell(Transform row, string cellName, string value, bool applyStyle = true)
+        static void SetLegacyCell(Transform row, string cellName, string value, bool applyStyle = true,
+                                 Func<Text, string> formatter = null)
         {
             Transform cell = row.Find(cellName);
             if (cell == null) return;
 
             Text label = FindCellLabel(cell);
+            if (formatter != null) value = formatter(label);
             if (label != null)
             {
                 label.text = value;
@@ -436,13 +601,13 @@ namespace Daima
             {
                 BindAgvKpi(texts, "在线车辆", "在线车辆",
                            kpi.running.ToString(CultureInfo.InvariantCulture) + "/" +
-                           kpi.total.ToString(CultureInfo.InvariantCulture));
-                BindAgvKpi(texts, "平均电量", "平均负载", FormatPercent(kpi.avgLoad));
-                BindAgvKpi(texts, "平均负载", "平均负载", FormatPercent(kpi.avgLoad));
-                BindAgvKpi(texts, "配送准确率", "配送达成率", FormatPercent(kpi.taskExec));
-                BindAgvKpi(texts, "配送达成率", "配送达成率", FormatPercent(kpi.taskExec));
-                BindAgvKpi(texts, "车辆利用率", "车辆完好率", FormatPercent(kpi.onlineRate));
-                BindAgvKpi(texts, "车辆完好率", "车辆完好率", FormatPercent(kpi.onlineRate));
+                           kpi.total.ToString(CultureInfo.InvariantCulture), applySceneStyle);
+                BindAgvKpi(texts, "平均电量", "平均负载", FormatPercent(kpi.avgLoad), applySceneStyle);
+                BindAgvKpi(texts, "平均负载", "平均负载", FormatPercent(kpi.avgLoad), applySceneStyle);
+                BindAgvKpi(texts, "配送准确率", "配送达成率", FormatPercent(kpi.taskExec), applySceneStyle);
+                BindAgvKpi(texts, "配送达成率", "配送达成率", FormatPercent(kpi.taskExec), applySceneStyle);
+                BindAgvKpi(texts, "车辆利用率", "车辆完好率", FormatPercent(kpi.onlineRate), applySceneStyle);
+                BindAgvKpi(texts, "车辆完好率", "车辆完好率", FormatPercent(kpi.onlineRate), applySceneStyle);
 
                 Text topValue = FindTopText(texts, "KpiValue");
                 if (topValue != null)
@@ -465,7 +630,8 @@ namespace Daima
             return true;
         }
 
-        static void BindAgvKpi(Text[] texts, string matchLabel, string finalLabel, string value)
+        static void BindAgvKpi(Text[] texts, string matchLabel, string finalLabel, string value,
+                               bool renameLabel)
         {
             Text label = null;
             for (int i = 0; i < texts.Length; i++)
@@ -478,7 +644,8 @@ namespace Daima
             }
             if (label == null) return;
 
-            label.text = finalLabel;
+            // 运行时保持场景里写好的标题文字，只更新数值
+            if (renameLabel) label.text = finalLabel;
 
             float x = label.rectTransform.anchoredPosition.x;
             Text valueText = FindNearestText(texts, "KpiValue", x, -100f);
@@ -700,12 +867,50 @@ namespace Daima
             orderView.Cell(row, 6).SetValue(data.warning);
         }
 
+        /// <summary>单号只显示最后一段（前缀固定，表头已标明）：SO-2026-1012 → 1012。</summary>
+        static string ShortOrderNo(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return value;
+            int dash = value.LastIndexOf('-');
+            return dash >= 0 && dash < value.Length - 1 ? value.Substring(dash + 1) : value;
+        }
+
+        /// <summary>
+        /// 名称过长时中间省略、保住末尾编号：蛋鸡产蛋期配合饲料324 → 蛋鸡产蛋***料324。
+        /// 末尾固定保留 4 个字符，开头最多保留 4 个；按单元格实际宽度逐步减少，避免溢出到相邻列。
+        /// </summary>
+        static string FitMiddleEllipsis(Text label, string value)
+        {
+            const string mark = "***";
+            const int tailLen = 4;
+
+            if (string.IsNullOrEmpty(value)) return value;
+            int maxHead = Mathf.Min(4, value.Length - tailLen - 1);
+            if (maxHead < 1) return value;
+
+            string tail = value.Substring(value.Length - tailLen).TrimStart(' ');
+            float maxWidth = label != null ? label.rectTransform.rect.width : 0f;
+
+            if (label != null && maxWidth > 0f)
+            {
+                for (int head = maxHead; head >= 1; head--)
+                {
+                    string candidate = value.Substring(0, head) + mark + tail;
+                    label.text = candidate;
+                    if (label.preferredWidth <= maxWidth) return candidate;
+                }
+                return mark + tail;
+            }
+
+            return value.Substring(0, maxHead) + mark + tail;
+        }
+
         static string OrderText(OrderRowData data, int column)
         {
             switch (column)
             {
-                case 0: return data.orderId;
-                case 1: return data.model;
+                case 0: return ShortOrderNo(data.orderId);
+                case 1: return FitMiddleEllipsis(null, data.model);
                 case 2: return data.quantity.ToString();
                 case 3: return data.delivery;
                 case 4: return data.stock.ToString();

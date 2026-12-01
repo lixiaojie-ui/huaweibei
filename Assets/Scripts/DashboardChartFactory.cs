@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using UnityEngine;
 using UnityEngine.UI;
 
@@ -226,9 +228,6 @@ namespace Daima
                 : (totalCapacity > 0f ? totalPlan * 100f / totalCapacity : 0f);
             HeaderKpi(root, font, overall.ToString("0.0") + "%", "综合负荷率", 4f, 24);
 
-            Txt(root, "Unit", "吨/日", 8, Muted, TextAnchor.MiddleLeft,
-                0f, 30f, 44f, 12f, font);
-
             float top = 50f, bottom = 26f, left = 32f, right = 44f;
             float plotWidth = width - left - right;
             float plotHeight = height - top - bottom;
@@ -239,7 +238,7 @@ namespace Daima
                 float value = i * 60f;
                 float y = top + plotHeight - value / maxValue * plotHeight;
                 Img(root, "Grid", GridColor, left, y, plotWidth, 1f);
-                Txt(root, "YLabel", ((int)value).ToString(), 9, Muted, TextAnchor.MiddleRight,
+                Txt(root, "YLabel", ((int)value).ToString(), 12, Color.white, TextAnchor.MiddleRight,
                     0f, y - 7f, left - 6f, 14f, font);
             }
 
@@ -262,9 +261,14 @@ namespace Daima
                 float h2 = row.line2 / maxValue * plotHeight;
                 float h3 = row.line3 / maxValue * plotHeight;
 
-                Img(root, "BarSeg", LoadLine1, x, yBottom - h1, barWidth, h1);
-                Img(root, "BarSeg", LoadLine2, x, yBottom - h1 - h2, barWidth, h2);
-                Img(root, "BarSeg", LoadLine3, x, yBottom - h1 - h2 - h3, barWidth, h3);
+                Image seg1 = Img(root, "BarSeg", LoadLine1, x, yBottom - h1, barWidth, h1, true);
+                Image seg2 = Img(root, "BarSeg", LoadLine2, x, yBottom - h1 - h2, barWidth, h2, true);
+                Image seg3 = Img(root, "BarSeg", LoadLine3, x, yBottom - h1 - h2 - h3, barWidth, h3, true);
+
+                // 每一段单独可悬停，各自显示当天的产线数据
+                AttachTooltip(seg1, tooltip, row.date + " · 1号制粒线\n日计划 " + row.line1 + " t");
+                AttachTooltip(seg2, tooltip, row.date + " · 2号制粒线\n日计划 " + row.line2 + " t");
+                AttachTooltip(seg3, tooltip, row.date + " · 3号膨化线\n日计划 " + row.line3 + " t");
 
                 // 段间 1px 分隔线
                 Color segGap = new Color(0.03f, 0.09f, 0.15f, 0.85f);
@@ -282,22 +286,16 @@ namespace Daima
                     float capY = top + plotHeight - row.capacity / maxValue * plotHeight;
                     float gapH = row.gap / maxValue * plotHeight;
                     float stackTop = yBottom - h1 - h2 - h3;
-                    Img(root, "GapCap", new Color(LoadGap.r, LoadGap.g, LoadGap.b, 0.38f),
-                        x, stackTop, barWidth, gapH);
+                    Image cap = Img(root, "GapCap", new Color(LoadGap.r, LoadGap.g, LoadGap.b, 0.38f),
+                        x, stackTop, barWidth, gapH, true);
+                    AttachTooltip(cap, tooltip,
+                        row.date + " · 产能缺口\n计划合计 " + row.total + " t\n有效产能 " + row.capacity +
+                        " t\n超出 " + row.gap + " t");
                     Img(root, "GapTop", LoadGap, x, stackTop, barWidth, 1.5f);
                     Img(root, "GapBase", LoadGap, x, capY, barWidth, 1f);
                     Txt(root, "GapValue", "+" + row.gap, 8, LoadGap, TextAnchor.MiddleCenter,
                         x, stackTop + gapH * 0.5f - 6f, barWidth, 12f, font, FontStyle.Bold);
                 }
-
-                // 整根柱的透明命中区，悬停显示三条线明细
-                float totalH = Mathf.Max(1f, h1 + h2 + h3);
-                Image hit = Img(root, "Bar", new Color(0f, 0f, 0f, 0f),
-                                x, yBottom - totalH, barWidth, totalH, true);
-                AttachTooltip(hit, tooltip,
-                    row.date + "\n1号 " + row.line1 + " · 2号 " + row.line2 + " · 3号 " + row.line3 + " t\n" +
-                    "合计 " + row.total + " t · 产能 " + row.capacity + " t\n" +
-                    "负荷 " + row.RateText + (row.gap > 0 ? " · 缺口 " + row.gap + " t" : ""));
 
                 Txt(root, "XLabel", row.date, 9, Muted, TextAnchor.MiddleCenter,
                     left + slot * i, top + plotHeight + 5f, slot, 14f, font);
@@ -319,6 +317,466 @@ namespace Daima
                 width - 290f, 26f, 120f, 13f, font);
 
             return root;
+        }
+
+        // ------------------------------------------------------------------ Image3：原地刷新
+
+        /// <summary>
+        /// 场景里已经摆好「各产线日计划与产能缺口」图时，只按接口数据改数值、柱高和文字，
+        /// 不新建、不删除场景里的对象，也不改用户调过的颜色/字号/间距。
+        /// 结构对不上（例如柱子数量变化）时返回 false，调用方应保持场景原样而不是重建。
+        /// </summary>
+        public static bool TryUpdateLoadChart(RectTransform parent, List<LoadRowData> rows, LoadKpiData kpi = null)
+        {
+            if (parent == null || rows == null || rows.Count == 0) return false;
+
+            Transform root = FindDeep(parent, "__Table_产线日计划与产能缺口");
+            if (root == null) root = parent;
+
+            List<Image> bars = Images(root, "Bar");
+            List<Image> segs = Images(root, "BarSeg");
+            List<Image> segGaps = Images(root, "SegGap");
+            List<Text> values = Texts(root, "BarValue");
+            List<Text> xLabels = Texts(root, "XLabel");
+
+            ChartTooltip tooltip = root.GetComponentInChildren<ChartTooltip>(true);
+
+            bool hasBars = bars.Count == rows.Count;
+
+            if (segs.Count != rows.Count * 3 ||
+                segGaps.Count != rows.Count * 2 ||
+                values.Count != rows.Count * 3)
+                return false;
+
+            if (hasBars) bars.Sort(ByX);
+            segs.Sort(ByXThenY);
+            segGaps.Sort(ByXThenY);
+            values.Sort(ByXThenY);
+            xLabels.Sort(ByX);
+
+            float yZero, pixelsPerTon;
+            if (!TryReadLoadScale(root, out yZero, out pixelsPerTon)) return false;
+
+            List<Image> gapCaps = Images(root, "GapCap");
+            List<Image> gapTops = Images(root, "GapTop");
+            List<Image> gapBases = Images(root, "GapBase");
+            List<Text> gapValues = Texts(root, "GapValue");
+
+            float gapValueTemplateOffset = 0f;
+            if (gapCaps.Count > 0 && gapValues.Count > 0)
+                gapValueTemplateOffset = gapValues[0].rectTransform.anchoredPosition.y -
+                                         gapCaps[0].rectTransform.anchoredPosition.y;
+
+            int totalPlanned = 0, totalCapacity = 0, totalGap = 0;
+            int peakIndex = 0;
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                LoadRowData row = rows[i];
+                RectTransform bar = hasBars ? bars[i].rectTransform : null;
+
+                totalPlanned += row.total;
+                totalCapacity += row.capacity;
+                totalGap += row.gap;
+                if (row.total > rows[peakIndex].total) peakIndex = i;
+
+                float x = hasBars ? bar.anchoredPosition.x : segs[i * 3].rectTransform.anchoredPosition.x;
+                float barWidth = hasBars ? bar.sizeDelta.x : segs[i * 3].rectTransform.sizeDelta.x;
+
+                RectTransform seg1 = segs[i * 3].rectTransform;
+                RectTransform seg2 = segs[i * 3 + 1].rectTransform;
+                RectTransform seg3 = segs[i * 3 + 2].rectTransform;
+                RectTransform value1 = values[i * 3].rectTransform;
+                RectTransform value2 = values[i * 3 + 1].rectTransform;
+                RectTransform value3 = values[i * 3 + 2].rectTransform;
+
+                // 场景里数值标签相对柱子顶部的偏移量，原地刷新时原样保留
+                float offset1 = value1.anchoredPosition.y - seg1.anchoredPosition.y;
+                float offset2 = value2.anchoredPosition.y - seg2.anchoredPosition.y;
+                float offset3 = value3.anchoredPosition.y - seg3.anchoredPosition.y;
+
+                float h1 = Mathf.Max(0f, row.line1 * pixelsPerTon);
+                float h2 = Mathf.Max(0f, row.line2 * pixelsPerTon);
+                float h3 = Mathf.Max(0f, row.line3 * pixelsPerTon);
+
+                float top1 = yZero + h1;
+                float top2 = top1 + h2;
+                float top3 = top2 + h3;
+
+                SetSegment(seg1, h1, top1);
+                SetSegment(seg2, h2, top2);
+                SetSegment(seg3, h3, top3);
+
+                SetY(segGaps[i * 2].rectTransform, top1 + 0.5f);
+                SetY(segGaps[i * 2 + 1].rectTransform, top2 + 0.5f);
+
+                values[i * 3].text = row.line1.ToString(CultureInfo.InvariantCulture);
+                values[i * 3 + 1].text = row.line2.ToString(CultureInfo.InvariantCulture);
+                values[i * 3 + 2].text = row.line3.ToString(CultureInfo.InvariantCulture);
+
+                SetY(value1, top1 + offset1);
+                SetY(value2, top2 + offset2);
+                SetY(value3, top3 + offset3);
+
+                // 每段一个提示：悬停哪块就显示哪条产线的数据
+                EnsureSegmentTooltip(segs[i * 3], tooltip,
+                    row.date + " · 1号制粒线\n日计划 " + row.line1 + " t");
+                EnsureSegmentTooltip(segs[i * 3 + 1], tooltip,
+                    row.date + " · 2号制粒线\n日计划 " + row.line2 + " t");
+                EnsureSegmentTooltip(segs[i * 3 + 2], tooltip,
+                    row.date + " · 3号膨化线\n日计划 " + row.line3 + " t");
+
+                if (hasBars)
+                {
+                    // 整根柱的透明命中区：关掉射线，避免挡住分段
+                    float totalH = h1 + h2 + h3;
+                    bar.sizeDelta = new Vector2(barWidth, totalH);
+                    bar.anchoredPosition = new Vector2(x, yZero + totalH);
+                    bars[i].raycastTarget = false;
+
+                    var trigger = bars[i].GetComponent<ChartTooltipTrigger>();
+                    if (trigger != null)
+                        trigger.content = row.date + "\n1号 " + row.line1 + " · 2号 " + row.line2 +
+                                          " · 3号 " + row.line3 + " t\n合计 " + row.total +
+                                          " t · 产能 " + row.capacity + " t\n负荷 " + row.RateText +
+                                          (row.gap > 0 ? " · 缺口 " + row.gap + " t" : "");
+                }
+
+                if (xLabels.Count == rows.Count)
+                    xLabels[i].text = row.date;
+
+                UpdateGapMarkers(root, x, row, top3, yZero + row.capacity * pixelsPerTon,
+                                 pixelsPerTon, gapCaps, gapTops, gapBases, gapValues,
+                                 gapValueTemplateOffset);
+            }
+
+            // 顶部综合负荷率
+            float overall = kpi != null && kpi.loadRate > 0f
+                ? kpi.loadRate
+                : (totalCapacity > 0 ? totalPlanned * 100f / totalCapacity : 0f);
+            Text kpiValue = FirstText(root, "KpiValue");
+            if (kpiValue != null)
+                kpiValue.text = overall.ToString("0.0", CultureInfo.InvariantCulture) + "%";
+
+            // 日有效产能：优先接口 today.capacity.effective_tons
+            float capacityToday = kpi != null && kpi.effectiveCapacity > 0f
+                ? kpi.effectiveCapacity
+                : (rows[0].capacity > 0 ? rows[0].capacity : 0f);
+            float capacityY = yZero + capacityToday * pixelsPerTon;
+
+            Image capacityLine = FirstImage(root, "CapacityLine");
+            Text capacityLabel = FirstText(root, "CapacityLabel");
+            Text gapTotal = FirstText(root, "GapTotal");
+
+            float labelOffset = capacityLabel != null && capacityLine != null
+                ? capacityLabel.rectTransform.anchoredPosition.y - capacityLine.rectTransform.anchoredPosition.y
+                : 0f;
+            float gapTotalOffset = gapTotal != null && capacityLine != null
+                ? gapTotal.rectTransform.anchoredPosition.y - capacityLine.rectTransform.anchoredPosition.y
+                : 0f;
+
+            if (capacityLine != null)
+                SetY(capacityLine.rectTransform, capacityY);
+
+            if (capacityLabel != null)
+            {
+                capacityLabel.text = capacityToday.ToString("0.#", CultureInfo.InvariantCulture) + " t";
+                SetY(capacityLabel.rectTransform, capacityY + labelOffset);
+            }
+
+            if (gapTotal != null)
+            {
+                gapTotal.gameObject.SetActive(totalGap > 0);
+                if (totalGap > 0)
+                {
+                    gapTotal.text = "缺口 " + totalGap.ToString(CultureInfo.InvariantCulture) + " t";
+                    SetY(gapTotal.rectTransform, capacityY + gapTotalOffset);
+                }
+            }
+
+            // 图例中的产能数值
+            foreach (Text legend in root.GetComponentsInChildren<Text>(true))
+            {
+                if (legend.name != "LegendText" || !legend.text.Contains("产能")) continue;
+                legend.text = "日有效产能 " + capacityToday.ToString("0.#", CultureInfo.InvariantCulture) + " t";
+                break;
+            }
+
+            // 场景里有峰值文字才更新（没有就不新增，保证运行后与场景一致）
+            Text peak = FirstText(root, "Peak");
+            if (peak != null)
+            {
+                float peakValue = kpi != null && kpi.peak > 0f ? kpi.peak : rows[peakIndex].total;
+                peak.text = "峰值 " + peakValue.ToString("0.#", CultureInfo.InvariantCulture) + " t";
+            }
+
+            // Y 轴标签统一白色加大，去掉左上角「吨/日」；所有文字不挡射线，保证每段都能悬停
+            foreach (Text label in root.GetComponentsInChildren<Text>(true))
+            {
+                label.raycastTarget = false;
+
+                if (label.name == "YLabel")
+                {
+                    label.color = Color.white;
+                    label.fontSize = Mathf.RoundToInt(12 * FontScale);
+                }
+                else if (label.name == "Unit")
+                {
+                    label.gameObject.SetActive(false);
+                }
+            }
+
+            RestyleTooltips(root);
+            return true;
+        }
+
+        static void EnsureSegmentTooltip(Image segment, ChartTooltip tooltip, string content)
+        {
+            if (segment == null || tooltip == null) return;
+
+            segment.raycastTarget = true;
+
+            var trigger = segment.GetComponent<ChartTooltipTrigger>();
+            if (trigger == null) trigger = segment.gameObject.AddComponent<ChartTooltipTrigger>();
+
+            trigger.tooltip = tooltip;
+            trigger.content = content;
+        }
+
+        static void UpdateGapMarkers(Transform root, float x, LoadRowData row,
+                                     float stackTop, float capacityY, float pixelsPerTon,
+                                     List<Image> caps, List<Image> tops,
+                                     List<Image> bases, List<Text> values,
+                                     float valueOffset)
+        {
+            Image cap = ImageAtX(caps, x);
+            Image top = ImageAtX(tops, x);
+            Image bottom = ImageAtX(bases, x);
+            Text value = TextAtX(values, x);
+
+            if (row.gap <= 0)
+            {
+                SetActive(cap, false);
+                SetActive(top, false);
+                SetActive(bottom, false);
+                SetActive(value, false);
+                return;
+            }
+
+            // 场景里有同一套缺口标记时克隆一个，保持用户调好的样式（没有模板就不新增）
+            if (cap == null && caps.Count > 0)
+            {
+                cap = CloneImage(caps[0], root);
+                if (cap != null) caps.Add(cap);
+            }
+            if (top == null && tops.Count > 0)
+            {
+                top = CloneImage(tops[0], root);
+                if (top != null) tops.Add(top);
+            }
+            if (bottom == null && bases.Count > 0)
+            {
+                bottom = CloneImage(bases[0], root);
+                if (bottom != null) bases.Add(bottom);
+            }
+            if (value == null && values.Count > 0)
+            {
+                value = CloneText(values[0], root);
+                if (value != null) values.Add(value);
+            }
+
+            if (cap != null)
+            {
+                cap.gameObject.SetActive(true);
+                cap.rectTransform.sizeDelta = new Vector2(cap.rectTransform.sizeDelta.x,
+                                                           Mathf.Max(0f, row.gap * pixelsPerTon));
+                SetPos(cap.rectTransform, x, stackTop);
+            }
+            if (top != null)
+            {
+                top.gameObject.SetActive(true);
+                SetPos(top.rectTransform, x, stackTop);
+            }
+            if (bottom != null)
+            {
+                bottom.gameObject.SetActive(true);
+                SetPos(bottom.rectTransform, x, capacityY);
+            }
+            if (value != null)
+            {
+                value.gameObject.SetActive(true);
+                value.text = "+" + row.gap.ToString(CultureInfo.InvariantCulture);
+                SetPos(value.rectTransform, x, stackTop + valueOffset);
+            }
+        }
+
+        static bool TryReadLoadScale(Transform root, out float yZero, out float pixelsPerTon)
+        {
+            yZero = 0f;
+            pixelsPerTon = 0f;
+
+            List<Image> grids = Images(root, "Grid");
+            float yForZero = float.NaN, yForMax = float.NaN, maxValue = 0f;
+
+            foreach (Text label in Texts(root, "YLabel"))
+            {
+                int value;
+                if (!int.TryParse(label.text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
+                    continue;
+
+                float labelY = label.rectTransform.anchoredPosition.y;
+                float gridY = float.NaN;
+                float best = 12f;
+                for (int i = 0; i < grids.Count; i++)
+                {
+                    float delta = Mathf.Abs(grids[i].rectTransform.anchoredPosition.y - labelY);
+                    if (delta >= best) continue;
+                    best = delta;
+                    gridY = grids[i].rectTransform.anchoredPosition.y;
+                }
+                if (float.IsNaN(gridY)) continue;
+
+                if (value == 0) yForZero = gridY;
+                if (value > maxValue)
+                {
+                    maxValue = value;
+                    yForMax = gridY;
+                }
+            }
+
+            if (float.IsNaN(yForZero) || float.IsNaN(yForMax) || maxValue <= 0f) return false;
+
+            yZero = yForZero;
+            pixelsPerTon = (yForMax - yForZero) / maxValue;
+            return pixelsPerTon > 0.0001f;
+        }
+
+        static void SetSegment(RectTransform rect, float height, float topY)
+        {
+            rect.sizeDelta = new Vector2(rect.sizeDelta.x, Mathf.Max(0f, height));
+            SetY(rect, topY);
+        }
+
+        static void SetY(RectTransform rect, float y)
+        {
+            Vector2 position = rect.anchoredPosition;
+            rect.anchoredPosition = new Vector2(position.x, y);
+        }
+
+        static void SetPos(RectTransform rect, float x, float y)
+        {
+            rect.anchoredPosition = new Vector2(x, y);
+        }
+
+        static void SetActive(Component component, bool active)
+        {
+            if (component != null) component.gameObject.SetActive(active);
+        }
+
+        static Image CloneImage(Image template, Transform parent)
+        {
+            if (template == null) return null;
+            GameObject clone = UnityEngine.Object.Instantiate(template.gameObject, parent, false);
+            clone.name = template.gameObject.name;
+            clone.SetActive(true);
+            return clone.GetComponent<Image>();
+        }
+
+        static Text CloneText(Text template, Transform parent)
+        {
+            if (template == null) return null;
+            GameObject clone = UnityEngine.Object.Instantiate(template.gameObject, parent, false);
+            clone.name = template.gameObject.name;
+            clone.SetActive(true);
+            return clone.GetComponent<Text>();
+        }
+
+        static Transform FindDeep(Transform parent, string name)
+        {
+            if (parent == null) return null;
+            if (parent.name == name) return parent;
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                Transform found = FindDeep(parent.GetChild(i), name);
+                if (found != null) return found;
+            }
+            return null;
+        }
+
+        static List<Image> Images(Transform root, string name)
+        {
+            var list = new List<Image>();
+            foreach (Image image in root.GetComponentsInChildren<Image>(true))
+                if (image.name == name) list.Add(image);
+            return list;
+        }
+
+        static List<Text> Texts(Transform root, string name)
+        {
+            var list = new List<Text>();
+            foreach (Text text in root.GetComponentsInChildren<Text>(true))
+                if (text.name == name) list.Add(text);
+            return list;
+        }
+
+        static Image FirstImage(Transform root, string name)
+        {
+            foreach (Image image in root.GetComponentsInChildren<Image>(true))
+                if (image.name == name) return image;
+            return null;
+        }
+
+        static Text FirstText(Transform root, string name)
+        {
+            foreach (Text text in root.GetComponentsInChildren<Text>(true))
+                if (text.name == name) return text;
+            return null;
+        }
+
+        static Image ImageAtX(List<Image> list, float x)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] == null) continue;
+                if (Mathf.Abs(list[i].rectTransform.anchoredPosition.x - x) < 0.75f) return list[i];
+            }
+            return null;
+        }
+
+        static Text TextAtX(List<Text> list, float x)
+        {
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i] == null) continue;
+                if (Mathf.Abs(list[i].rectTransform.anchoredPosition.x - x) < 0.75f) return list[i];
+            }
+            return null;
+        }
+
+        static int ByX(Image a, Image b)
+        {
+            return a.rectTransform.anchoredPosition.x.CompareTo(b.rectTransform.anchoredPosition.x);
+        }
+
+        static int ByXThenY(Image a, Image b)
+        {
+            int ax = Mathf.RoundToInt(a.rectTransform.anchoredPosition.x * 10f);
+            int bx = Mathf.RoundToInt(b.rectTransform.anchoredPosition.x * 10f);
+            return ax != bx ? ax.CompareTo(bx)
+                            : a.rectTransform.anchoredPosition.y.CompareTo(b.rectTransform.anchoredPosition.y);
+        }
+
+        static int ByX(Text a, Text b)
+        {
+            return a.rectTransform.anchoredPosition.x.CompareTo(b.rectTransform.anchoredPosition.x);
+        }
+
+        static int ByXThenY(Text a, Text b)
+        {
+            int ax = Mathf.RoundToInt(a.rectTransform.anchoredPosition.x * 10f);
+            int bx = Mathf.RoundToInt(b.rectTransform.anchoredPosition.x * 10f);
+            return ax != bx ? ax.CompareTo(bx)
+                            : a.rectTransform.anchoredPosition.y.CompareTo(b.rectTransform.anchoredPosition.y);
         }
 
         static void BarValue(RectTransform root, Font font, float x, float y, float width,
@@ -385,6 +843,251 @@ namespace Daima
             }
 
             return root;
+        }
+
+        // ------------------------------------------------------------------ Image4：原地刷新
+
+        /// <summary>
+        /// 场景里已经有生成好的「各工序配方执行进度」图时，只更新数据、不销毁重建，
+        /// 这样运行前在场景里调好的柱子样式、配色、字号都会被保留。
+        /// 行数对不上或结构缺失时返回 false，由调用方回退到重建。
+        /// </summary>
+        public static bool TryUpdateRecipeChart(RectTransform parent, List<RecipeRowData> rows)
+        {
+            if (parent == null || rows == null || rows.Count == 0) return false;
+
+            // 不再依赖根节点名字：直接在整棵子树里找进度轨道，兼容用户改过名字的情况
+            var tracks = new List<RectTransform>();
+            foreach (Image image in parent.GetComponentsInChildren<Image>(true))
+                if (image.name == "Track") tracks.Add(image.rectTransform);
+
+            if (tracks.Count != rows.Count) return false;
+
+            Transform root = tracks[0].parent;
+
+            ChartTooltip tooltip = root.GetComponentInChildren<ChartTooltip>(true);
+
+            tracks.Sort((a, b) => b.anchoredPosition.y.CompareTo(a.anchoredPosition.y));
+
+            float rootWidth = ((RectTransform)root).rect.width;
+            int totalPlanned = 0, totalCompleted = 0;
+
+            for (int i = 0; i < rows.Count; i++)
+            {
+                RectTransform track = tracks[i];
+                RecipeRowData row = rows[i];
+                float y = track.anchoredPosition.y;
+                float trackX = track.anchoredPosition.x;
+                float trackWidth = track.rect.width;
+
+                totalPlanned += row.planned;
+                totalCompleted += row.completed;
+
+                Text route = NearestText(root, "Route", y, 20f);
+                if (route != null) route.text = row.process;
+
+                Text plan = NearestText(root, "Plan", y, 20f);
+                if (plan != null)
+                    plan.text = "计划 " + row.planned + " 批 · 完成 " + row.completed + " 批";
+
+                float fillWidth = Mathf.Max(2f, trackWidth * row.rate / 100f);
+                Image fill = NearestImage(root, "Fill", y, 2f);
+                if (fill != null)
+                {
+                    Vector2 size = fill.rectTransform.sizeDelta;
+                    fill.rectTransform.sizeDelta = new Vector2(fillWidth, size.y);
+                }
+
+                float percentX = trackX + fillWidth + 7f;
+                if (percentX + 46f > rootWidth) percentX = rootWidth - 46f;
+                Text percent = NearestText(root, "Percent", y, 20f);
+                if (percent != null)
+                {
+                    percent.text = row.RateText;
+                    percent.rectTransform.anchoredPosition =
+                        new Vector2(percentX, percent.rectTransform.anchoredPosition.y);
+                }
+
+                EnsureSegmentTooltip(track.GetComponent<Image>(), tooltip,
+                    row.process + "\n计划批次 " + row.planned + " 批\n完成批次 " + row.completed +
+                    " 批\n执行进度 " + row.RateText + "\n状态 " + row.status);
+            }
+
+            float overall = totalPlanned > 0 ? totalCompleted * 100f / totalPlanned : 0f;
+            foreach (Text t in root.GetComponentsInChildren<Text>(true))
+                if (t.name == "KpiValue") { t.text = overall.ToString("0.0") + "%"; break; }
+
+            RestyleTooltips(root);
+            return true;
+        }
+
+        /// <summary>把场景里已有的提示框统一成当前尺寸和字号（原地刷新时用，避免沿用旧版小字号）。</summary>
+        public static void RestyleTooltips(Transform root)
+        {
+            if (root == null) return;
+
+            foreach (ChartTooltip tip in root.GetComponentsInChildren<ChartTooltip>(true))
+            {
+                if (tip.panel != null)
+                {
+                    tip.panel.sizeDelta = new Vector2(226f, 100f);
+
+                    var background = tip.panel.GetComponent<Image>();
+                    if (background != null) background.raycastTarget = false;
+                }
+
+                if (tip.label != null)
+                {
+                    tip.label.fontSize = Mathf.RoundToInt(12 * FontScale);
+                    tip.label.rectTransform.sizeDelta = new Vector2(212f, 90f);
+                    tip.label.rectTransform.anchoredPosition = new Vector2(7f, -5f);
+                }
+            }
+        }
+
+        // ---------------------------------------------------------------- 场景静态图表的悬停提示
+
+        /// <summary>确保图表下有可用的提示框：能复用就用场景里的，坏了就新建一个。</summary>
+        public static ChartTooltip EnsureTooltip(RectTransform parent, Font font)
+        {
+            if (parent == null) return null;
+
+            foreach (ChartTooltip tip in parent.GetComponentsInChildren<ChartTooltip>(true))
+            {
+                if (tip.panel == null || tip.label == null || tip.panel == parent) continue;
+
+                // 场景里保存的 bounds/canvas 会失效，这里重新绑一次，顺带修好坏掉的提示框
+                tip.Init(parent, parent.GetComponentInParent<Canvas>());
+                return tip;
+            }
+
+            return CreateTooltip(parent, font);
+        }
+
+        /// <summary>给场景里手写的 AGV 调度图挂上悬停提示（车辆点、工序节点）。</summary>
+        public static void BindAgvTooltips(RectTransform parent, AgvKpiData kpi, Font font)
+        {
+            if (parent == null) return;
+            if (font == null) font = DashboardTablesController.LoadBuiltinFont();
+            if (font == null) return;
+
+            ChartTooltip tooltip = EnsureTooltip(parent, font);
+            if (tooltip == null) return;
+
+            string kpiLine = kpi != null
+                ? "在线 " + kpi.running + "/" + kpi.total + " 台 · 平均负载 " + Pct(kpi.avgLoad)
+                : "AGV 运行中";
+
+            foreach (Image image in parent.GetComponentsInChildren<Image>(true))
+            {
+                if (image.name == "AgvDot")
+                {
+                    Text label = NearestSiblingText(image.transform, "AgvLabel");
+                    EnsureHover(image, tooltip, (label != null ? label.text : "AGV") + "\n" + kpiLine);
+                }
+                else if (image.name == "NodeBorder")
+                {
+                    Text label = NearestSiblingText(image.transform, "NodeText");
+                    EnsureHover(image, tooltip,
+                        (label != null ? label.text : "节点") + "\n" +
+                        (kpi != null ? "执行中任务 " + kpi.tasksExecuting + " 项" : "AGV 调度节点"));
+                }
+            }
+
+            RestyleTooltips(parent);
+        }
+
+        /// <summary>给场景里手写的物料库存环形图挂上悬停提示。</summary>
+        public static void BindInventoryTooltips(RectTransform parent, InventoryKpiData kpi, Font font)
+        {
+            if (parent == null) return;
+            if (font == null) font = DashboardTablesController.LoadBuiltinFont();
+            if (font == null) return;
+
+            ChartTooltip tooltip = EnsureTooltip(parent, font);
+            if (tooltip == null) return;
+
+            List<Text> values = Texts(parent, "RingValue");
+            List<Text> labels = Texts(parent, "RingLabel");
+            values.Sort(ByYDesc);
+            labels.Sort(ByYDesc);
+
+            for (int i = 0; i < values.Count && i < labels.Count; i++)
+            {
+                string content = labels[i].text + "\n库存 " + values[i].text;
+
+                string arcName = "RingArc" + (i + 1);
+                foreach (Image arc in parent.GetComponentsInChildren<Image>(true))
+                {
+                    if (arc.name == arcName || arc.name.StartsWith(arcName + "("))
+                        EnsureHover(arc, tooltip, content);
+                }
+            }
+
+            RestyleTooltips(parent);
+        }
+
+        static int ByYDesc(Text a, Text b)
+        {
+            return b.rectTransform.anchoredPosition.y.CompareTo(a.rectTransform.anchoredPosition.y);
+        }
+
+        static Text NearestSiblingText(Transform node, string name)
+        {
+            Transform scope = node.parent;
+            if (scope == null) return null;
+
+            float y = ((RectTransform)node).anchoredPosition.y;
+            Text best = null;
+            float bestDelta = 60f;
+
+            foreach (Text t in scope.GetComponentsInChildren<Text>(true))
+            {
+                if (t.name != name) continue;
+                float delta = Mathf.Abs(t.rectTransform.anchoredPosition.y - y);
+                if (delta < bestDelta) { bestDelta = delta; best = t; }
+            }
+
+            return best;
+        }
+
+        static void EnsureHover(Image target, ChartTooltip tooltip, string content)
+        {
+            if (target == null || tooltip == null) return;
+
+            target.raycastTarget = true;
+
+            var trigger = target.GetComponent<ChartTooltipTrigger>();
+            if (trigger == null) trigger = target.gameObject.AddComponent<ChartTooltipTrigger>();
+
+            trigger.tooltip = tooltip;
+            trigger.content = content;
+        }
+
+        static Text NearestText(Transform root, string name, float y, float tolerance)
+        {
+            Text best = null;
+            float bestDelta = tolerance;
+            foreach (Text t in root.GetComponentsInChildren<Text>(true))
+            {
+                if (t.name != name) continue;
+                float delta = Mathf.Abs(t.rectTransform.anchoredPosition.y - y);
+                if (delta < bestDelta) { bestDelta = delta; best = t; }
+            }
+            return best;
+        }
+
+        static Image NearestImage(Transform root, string name, float y, float tolerance)
+        {
+            Image best = null;
+            float bestDelta = tolerance;
+            foreach (Image img in root.GetComponentsInChildren<Image>(true))
+            {
+                if (img.name != name) continue;
+                float delta = Mathf.Abs(img.rectTransform.anchoredPosition.y - y);
+                if (delta < bestDelta) { bestDelta = delta; best = img; }
+            }
+            return best;
         }
 
         // ------------------------------------------------------------------ Image5：物料库存趋势
@@ -562,6 +1265,7 @@ namespace Daima
             text.font = font;
             text.fontSize = Mathf.RoundToInt(size * FontScale);
             text.color = color;
+            text.raycastTarget = false;
             text.alignment = align;
             text.fontStyle = style;
             text.text = content;
@@ -575,14 +1279,14 @@ namespace Daima
 
         static ChartTooltip CreateTooltip(RectTransform root, Font font)
         {
-            RectTransform panel = Panel(root, "Tooltip", 0f, 0f, 210f, 74f);
+            RectTransform panel = Panel(root, "Tooltip", 0f, 0f, 226f, 100f);
 
             var background = panel.gameObject.AddComponent<Image>();
             background.color = new Color(0.050f, 0.140f, 0.240f, 0.96f);
             background.raycastTarget = false;
 
-            Text label = Txt(panel, "Text", "", 10, TextColor, TextAnchor.UpperLeft,
-                             8f, 6f, 194f, 62f, font);
+            Text label = Txt(panel, "Text", "", 12, TextColor, TextAnchor.UpperLeft,
+                             7f, 5f, 212f, 90f, font);
             label.horizontalOverflow = HorizontalWrapMode.Wrap;
             label.verticalOverflow = VerticalWrapMode.Overflow;
 

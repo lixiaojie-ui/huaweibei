@@ -19,6 +19,19 @@ public class HoloConeMesh : MonoBehaviour
     private void OnValidate()
     {
         if (Application.isPlaying) return;
+#if UNITY_EDITOR
+        // 延迟到 OnValidate 之外再重建：直接在这里改 MeshFilter 会触发
+        // “SendMessage cannot be called during Awake/OnValidate” 刷屏，并让编辑器反复重建网格。
+        UnityEditor.EditorApplication.delayCall -= BuildDeferred;
+        UnityEditor.EditorApplication.delayCall += BuildDeferred;
+#else
+        Build();
+#endif
+    }
+
+    private void BuildDeferred()
+    {
+        if (this == null || Application.isPlaying) return;
         Build();
     }
 

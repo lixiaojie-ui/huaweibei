@@ -50,6 +50,9 @@ namespace Daima
             // 相机组件被切换关闭时，不响应鼠标，避免操作到看不见的那台相机
             if (cam == null || !cam.enabled) return;
 
+            // Canvas main6（智能体页）时背景工厂保持静止，滚轮/鼠标不再带动场景
+            if (Daima.TilePanelSwitcher.CurrentIndex == 6) return;
+
             bool changed = false;
 
             if (Input.GetMouseButton(1))

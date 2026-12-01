@@ -86,7 +86,7 @@ public static class QualityMain4Builder
         }
         else
         {
-            Debug.LogWarning("[QD4] 未找到 Canvas main4 / Canvas left1 / Canvas right1，或卡片数量不足。");
+            Debug.LogWarning("[QD4] 未找到 Canvas main4 / Canvas left4 / Canvas right4，或卡片数量不足。");
         }
     }
 
@@ -121,8 +121,8 @@ public static class QualityMain4Builder
         Transform main4 = FindMain4();
         if (main4 == null) return false;
 
-        RectTransform left = main4.Find("Canvas left1") as RectTransform;
-        RectTransform right = main4.Find("Canvas right1") as RectTransform;
+        RectTransform left = main4.Find("Canvas left4") as RectTransform;
+        RectTransform right = main4.Find("Canvas right4") as RectTransform;
         if (left == null || right == null) return false;
 
         List<RectTransform> lc = Cards(left);

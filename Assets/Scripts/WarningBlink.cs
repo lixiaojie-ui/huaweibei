@@ -17,6 +17,7 @@ namespace Daima
         public float speed = 5f;
 
         bool wasDanger;
+        float nextPaint;
 
         void OnDisable()
         {
@@ -34,6 +35,10 @@ namespace Daima
                 wasDanger = false;
                 return;
             }
+
+            // 每帧改颜色会让整块 Canvas 每帧重建，降到 10Hz 肉眼几乎无差别
+            if (Time.unscaledTime < nextPaint) return;
+            nextPaint = Time.unscaledTime + 0.1f;
 
             float t = 0.5f + 0.5f * Mathf.Sin(Time.unscaledTime * speed);
             label.color = Color.Lerp(dim, bright, t);

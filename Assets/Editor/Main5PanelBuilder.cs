@@ -236,6 +236,13 @@ public static partial class Main5SafetyEnergyBuilder
 
     static Main5Tooltip BuildTooltip(RectTransform canvas, string name, float textScale)
     {
+        // 先清掉历史构建残留的同名 tooltip，避免每次重建都往 Canvas 下堆一份
+        for (int i = canvas.childCount - 1; i >= 0; i--)
+        {
+            Transform old = canvas.GetChild(i);
+            if (old.name == name) UnityEngine.Object.DestroyImmediate(old.gameObject);
+        }
+
         fontScale = textScale;
 
         var go = new GameObject(name, typeof(RectTransform), typeof(CanvasRenderer));

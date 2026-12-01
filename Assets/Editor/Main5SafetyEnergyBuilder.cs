@@ -213,6 +213,19 @@ public static partial class Main5SafetyEnergyBuilder
             })
     };
 
+    // 按名字在子树里递归找节点（不含 root 自身）
+    static Transform FindDeep(Transform root, string name)
+    {
+        for (int i = 0; i < root.childCount; i++)
+        {
+            Transform t = root.GetChild(i);
+            if (t.name == name) return t;
+            Transform hit = FindDeep(t, name);
+            if (hit != null) return hit;
+        }
+        return null;
+    }
+
     [MenuItem("大屏/重建 main5 安环能耗")]
     public static void Build()
     {
@@ -221,8 +234,22 @@ public static partial class Main5SafetyEnergyBuilder
         RectTransform left = DashUI.FindRoot("Canvas left5");
         RectTransform right = DashUI.FindRoot("Canvas right5");
         RectTransform main5 = DashUI.FindRoot("Canvas main5");
-        if (left == null || right == null)
-            throw new InvalidOperationException("找不到 Canvas left5 / Canvas right5，请先打开 SampleScene。");
+        if (left == null || right == null || main5 == null)
+            throw new InvalidOperationException("找不到 Canvas main5 / Canvas left5 / Canvas right5，请先打开 SampleScene。");
+
+        // 清掉历史版本残留在 Canvas main5 根下的旧空壳：自身不可见，且内部存在同名节点
+        for (int i = main5.childCount - 1; i >= 0; i--)
+        {
+            Transform stale = main5.GetChild(i);
+            if (stale.gameObject.activeSelf) continue;
+            bool duplicated = false;
+            for (int j = 0; j < main5.childCount && !duplicated; j++)
+            {
+                Transform other = main5.GetChild(j);
+                if (other != stale && FindDeep(other, stale.name) != null) duplicated = true;
+            }
+            if (duplicated) UnityEngine.Object.DestroyImmediate(stale.gameObject);
+        }
 
         RectTransform l1 = DashUI.Child(left, "Image1");
         RectTransform l2 = DashUI.Child(left, "Image2");
@@ -885,33 +912,54 @@ public static partial class Main5SafetyEnergyBuilder
 
     static void DashH(RectTransform p, string name, float x, float top, float w, Color c)
     {
-        float cursor = x;
-        while (cursor < x + w - 0.5f)
+        if (w < 0.5f) return;
+        RectTransform rt = DashUI.New(name, p, x, top, w, 1f).GetComponent<RectTransform>();
+        DashedLineGraphic g = rt.gameObject.AddComponent<DashedLineGraphic>();
+        g.color = Color.white;
+        g.raycastTarget = false;
+
+        float cursor = 0f;
+        while (cursor < w - 0.5f)
         {
-            float seg = Mathf.Min(4f, x + w - cursor);
-            Img(p, name, cursor, top, seg, 1f, c);
+            float seg = Mathf.Min(4f, w - cursor);
+            g.Add(new Vector2(cursor, -1f), new Vector2(cursor, 0f),
+                  new Vector2(cursor + seg, 0f), new Vector2(cursor + seg, -1f), c);
             cursor += 6f;
         }
     }
 
     static void DashV(RectTransform p, string name, float x, float top, float h, Color c)
     {
-        float cursor = top;
-        while (cursor < top + h - 0.5f)
+        if (h < 0.5f) return;
+        RectTransform rt = DashUI.New(name, p, x, top, 1f, h).GetComponent<RectTransform>();
+        DashedLineGraphic g = rt.gameObject.AddComponent<DashedLineGraphic>();
+        g.color = Color.white;
+        g.raycastTarget = false;
+
+        float cursor = 0f;
+        while (cursor < h - 0.5f)
         {
-            float seg = Mathf.Min(4f, top + h - cursor);
-            Img(p, name, x, cursor, 1f, seg, c);
+            float seg = Mathf.Min(4f, h - cursor);
+            g.Add(new Vector2(0f, cursor - seg), new Vector2(0f, cursor),
+                  new Vector2(1f, cursor), new Vector2(1f, cursor - seg), c);
             cursor += 6f;
         }
     }
 
     static void RRDashedRow(RectTransform p, float x, float top, float w, Color c)
     {
-        float cursor = x;
-        while (cursor < x + w - 0.5f)
+        if (w < 0.5f) return;
+        RectTransform rt = DashUI.New("mFacDash", p, x, top, w, 1f).GetComponent<RectTransform>();
+        DashedLineGraphic g = rt.gameObject.AddComponent<DashedLineGraphic>();
+        g.color = Color.white;
+        g.raycastTarget = false;
+
+        float cursor = 0f;
+        while (cursor < w - 0.5f)
         {
-            float seg = Mathf.Min(4f, x + w - cursor);
-            Img(p, "mFacDash", cursor, top, seg, 1f, c);
+            float seg = Mathf.Min(4f, w - cursor);
+            g.Add(new Vector2(cursor, -1f), new Vector2(cursor, 0f),
+                  new Vector2(cursor + seg, 0f), new Vector2(cursor + seg, -1f), c);
             cursor += 7f;
         }
     }

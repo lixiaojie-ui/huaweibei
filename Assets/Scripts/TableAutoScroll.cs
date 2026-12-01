@@ -24,6 +24,7 @@ namespace Daima
         Canvas canvas;
         float wait;
         bool atBottom;
+        float moveTimer;
 
         void Awake()
         {
@@ -41,6 +42,7 @@ namespace Daima
 
             if (UserBusy())
             {
+                moveTimer = 0f;
                 if (scrollRect.verticalNormalizedPosition > 0.01f) atBottom = false;
                 return;
             }
@@ -50,6 +52,7 @@ namespace Daima
 
             if (wait > 0f)
             {
+                moveTimer = 0f;
                 wait -= Time.unscaledDeltaTime;
                 if (wait <= 0f && atBottom)
                 {
@@ -60,8 +63,14 @@ namespace Daima
                 return;
             }
 
+            // 每帧移动会让整块 Canvas 每帧重建，改为 12Hz 更新
+            moveTimer += Time.unscaledDeltaTime;
+            if (moveTimer < 1f / 12f) return;
+            float dt = moveTimer;
+            moveTimer = 0f;
+
             float position = scrollRect.verticalNormalizedPosition -
-                             pixelsPerSecond * Time.unscaledDeltaTime / range;
+                             pixelsPerSecond * dt / range;
 
             if (position <= 0f)
             {

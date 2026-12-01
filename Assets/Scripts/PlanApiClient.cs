@@ -10,6 +10,8 @@ namespace Daima
 {
     // ------------------------------------------------------------------ API DTO
     // 字段名与 /api/dashboard 返回的 JSON 完全一致（JsonUtility 按字段名反序列化）。
+    // 新版数据库：today / orders / capacity / agv_routes / inventory / alerts；
+    // 旧字段 line_capacity / capacity_summary / process_progress 仍保留兼容。
 
     [Serializable]
     public class PlanApiRoot
@@ -18,8 +20,10 @@ namespace Daima
         public PlanApiToday today;
         public PlanApiOrder[] orders;
         public PlanApiLineCapacity[] line_capacity;
+        public PlanApiCapacityDay[] capacity;
         public PlanApiCapacitySummary capacity_summary;
         public PlanApiProcess[] process_progress;
+        public PlanApiAgvRoute[] agv_routes;
         public PlanApiInventory[] inventory;
         public PlanApiAlert[] alerts;
     }
@@ -70,11 +74,14 @@ namespace Daima
     {
         public string order_no;
         public string product_name;
+        public string product_code;
         public int quantity;
         public string due_date;
         public int available_stock;
         public string status;
         public string warning;
+        public int stock_gap;
+        public string customer_name;
     }
 
     [Serializable]
@@ -85,6 +92,29 @@ namespace Daima
         public string line_name;
         public float effective_tons;
         public float output_tons;
+    }
+
+    /// <summary>capacity：按天的有效产能与实际产量（新版数据库表）。</summary>
+    [Serializable]
+    public class PlanApiCapacityDay
+    {
+        public string stat_date;
+        public float effective_tons;
+        public float actual_tons;
+        public float load_rate;
+        public string note;
+    }
+
+    /// <summary>agv_routes：按天的 AGV 路线任务完成情况（新版数据库表）。</summary>
+    [Serializable]
+    public class PlanApiAgvRoute
+    {
+        public string task_date;
+        public string route_id;
+        public string route_name;
+        public int tasks_planned;
+        public int tasks_completed;
+        public float completion_rate;
     }
 
     [Serializable]
@@ -111,17 +141,31 @@ namespace Daima
         public int raw_qty;
         public int line_side_qty;
         public int finished_qty;
+        public int inbound_qty;
         public int total_qty;
     }
 
     [Serializable]
     public class PlanApiAlert
     {
+        public string alert_no;
         public string alert_time;
         public string alert_type;
         public string severity;
+        public string source_ref;
         public string message;
         public string status;
+    }
+
+    /// <summary>AGV 路线任务一行（agv_routes）。</summary>
+    public class AgvRouteData
+    {
+        public string date;
+        public string routeId;
+        public string routeName;
+        public int planned;
+        public int completed;
+        public float rate;
     }
 
     /// <summary>一次 API 拉取 + 字段映射后的整屏数据。</summary>
@@ -131,6 +175,7 @@ namespace Daima
         public List<LoadRowData> loads = new List<LoadRowData>();
         public List<RecipeRowData> recipes = new List<RecipeRowData>();
         public List<InventoryRowData> inventories = new List<InventoryRowData>();
+        public List<AgvRouteData> agvRoutes = new List<AgvRouteData>();
         public AgvKpiData agv = new AgvKpiData();
         public LoadKpiData load = new LoadKpiData();
         public InventoryKpiData inventoryKpi = new InventoryKpiData();
@@ -191,29 +236,14 @@ namespace Daima
 
         static string Fetch()
         {
-            try
+            // 网络请求在后台线程进行，这里只取最近一次结果，主线程不会再被卡住
+            string json = ApiBackgroundFetch.Get(Url, CachePath, 10f);
+            if (string.IsNullOrEmpty(json))
             {
-                var request = (HttpWebRequest)WebRequest.Create(Url);
-                request.Method = "GET";
-                request.Timeout = 8000;
-                request.ReadWriteTimeout = 8000;
-                request.UserAgent = "UnityDashboard/1.0";
-                request.Proxy = null;
-
-                using (var response = (HttpWebResponse)request.GetResponse())
-                using (var stream = response.GetResponseStream())
-                using (var reader = new StreamReader(stream, Encoding.UTF8))
-                {
-                    string json = reader.ReadToEnd();
-                    if (!string.IsNullOrEmpty(json)) WriteCache(json);
-                    return json;
-                }
+                string error = ApiBackgroundFetch.GetError(Url);
+                if (!string.IsNullOrEmpty(error)) LastError = "接口请求失败：" + error;
             }
-            catch (Exception e)
-            {
-                LastError = "接口请求失败：" + e.Message;
-                return null;
-            }
+            return json;
         }
 
         static void WriteCache(string json)
@@ -252,6 +282,7 @@ namespace Daima
             MapRecipes(root, snap);
             MapInventory(root, snap);
             MapAgv(root, snap);
+            MapAgvRoutes(root, snap);
 
             snap.orderCount = snap.orders.Count;
             snap.loadDayCount = snap.loads.Count;
@@ -282,8 +313,38 @@ namespace Daima
 
         static void MapLoads(PlanApiRoot root, DashboardSnapshot snap)
         {
-            if (root.line_capacity == null || root.line_capacity.Length == 0) return;
+            // 新版数据库有 capacity（按天），老接口有 line_capacity（按产线）；优先用产线明细
+            if (root.line_capacity != null && root.line_capacity.Length > 0)
+                MapLoadsFromLines(root, snap);
+            else
+                MapLoadsFromCapacity(root, snap);
 
+            PlanApiCapacitySummary summary = root.capacity_summary;
+            if (summary != null)
+            {
+                snap.load.loadRate = summary.load_rate;
+                snap.load.peak = summary.peak_tons;
+            }
+            else if (root.today != null && root.today.capacity != null)
+            {
+                snap.load.loadRate = root.today.capacity.load_rate;
+                snap.load.peak = root.today.capacity.actual_tons;
+            }
+
+            snap.load.effectiveCapacity = root.today != null && root.today.capacity != null
+                ? root.today.capacity.effective_tons
+                : (snap.loads.Count > 0 ? snap.loads[0].capacity : 0f);
+
+            if (snap.load.loadRate <= 0f && snap.loads.Count > 0)
+            {
+                int plan = 0, cap = 0;
+                foreach (LoadRowData r in snap.loads) { plan += r.total; cap += r.capacity; }
+                snap.load.loadRate = cap > 0 ? plan * 100f / cap : 0f;
+            }
+        }
+
+        static void MapLoadsFromLines(PlanApiRoot root, DashboardSnapshot snap)
+        {
             var dates = new List<string>();
             var map = new Dictionary<string, LoadRowData>();
 
@@ -315,22 +376,32 @@ namespace Daima
                 row.Refresh();
                 snap.loads.Add(row);
             }
+        }
 
-            PlanApiCapacitySummary summary = root.capacity_summary;
-            if (summary != null)
-            {
-                snap.load.loadRate = summary.load_rate;
-                snap.load.peak = summary.peak_tons;
-            }
-            snap.load.effectiveCapacity = root.today != null && root.today.capacity != null
-                ? root.today.capacity.effective_tons
-                : (snap.loads.Count > 0 ? snap.loads[0].capacity : 0f);
+        /// <summary>
+        /// 新版数据库没有产线明细，只有每天的实际产量/有效产能：
+        /// 实际产量记在合计里（line1），日有效产能写进 capacity。
+        /// </summary>
+        static void MapLoadsFromCapacity(PlanApiRoot root, DashboardSnapshot snap)
+        {
+            if (root.capacity == null || root.capacity.Length == 0) return;
 
-            if (snap.load.loadRate <= 0f && snap.loads.Count > 0)
+            var rows = new List<PlanApiCapacityDay>(root.capacity);
+            rows.Sort((a, b) => string.CompareOrdinal(a != null ? a.stat_date : "",
+                                                        b != null ? b.stat_date : ""));
+
+            foreach (PlanApiCapacityDay day in rows)
             {
-                int plan = 0, cap = 0;
-                foreach (LoadRowData r in snap.loads) { plan += r.total; cap += r.capacity; }
-                snap.load.loadRate = cap > 0 ? plan * 100f / cap : 0f;
+                if (day == null || string.IsNullOrEmpty(day.stat_date)) continue;
+
+                var row = new LoadRowData
+                {
+                    date = ShortDate(day.stat_date),
+                    line1 = Mathf.RoundToInt(day.actual_tons),
+                    capacity = Mathf.RoundToInt(day.effective_tons)
+                };
+                row.Refresh();
+                snap.loads.Add(row);
             }
         }
 
@@ -418,6 +489,31 @@ namespace Daima
             }
 
             snap.agvAlert = FindAgvAlert(root.alerts);
+        }
+
+        /// <summary>agv_routes：每条路线的计划/完成任务数与完成率。</summary>
+        static void MapAgvRoutes(PlanApiRoot root, DashboardSnapshot snap)
+        {
+            if (root.agv_routes == null) return;
+
+            foreach (PlanApiAgvRoute route in root.agv_routes)
+            {
+                if (route == null) continue;
+
+                var row = new AgvRouteData
+                {
+                    date = Safe(route.task_date, ""),
+                    routeId = Safe(route.route_id, ""),
+                    routeName = Safe(route.route_name, "—"),
+                    planned = route.tasks_planned,
+                    completed = route.tasks_completed,
+                    rate = route.completion_rate
+                };
+                if (row.rate <= 0f && row.planned > 0)
+                    row.rate = row.completed * 100f / row.planned;
+
+                snap.agvRoutes.Add(row);
+            }
         }
 
         static string FindAgvAlert(PlanApiAlert[] alerts)
