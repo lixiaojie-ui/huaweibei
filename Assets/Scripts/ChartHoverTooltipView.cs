@@ -131,7 +131,9 @@ namespace Daima
             Transform agvChart = FindChart("AGV实时调度", "Image2");
 
             // 左侧「生产计划排程」设备阵列
-            Transform equipChart = FindDeep("Image-生产计划排程甘特图", null);
+            Transform equipChart = FindDeep("Image-生产计划排程", null);
+            if (equipChart == null)
+                equipChart = FindDeep("Image-生产计划排程甘特图", null);
 
             EnsureProbe();
 
