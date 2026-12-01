@@ -18,6 +18,9 @@ public class PanelSwitcher : MonoBehaviour
     private static readonly List<PanelSwitcher> all = new List<PanelSwitcher>();
     private static PanelSwitcher opened;
 
+    // 右上角的三个子页签：面板滑入后会盖住它们，需要保持在面板之上。
+    private static readonly string[] TabNames = { "chanxianzonglan", "shenchandonghua", "shebeixinxi" };
+
     private Vector2 restPos;
     private bool restCached;
 
@@ -54,6 +57,11 @@ public class PanelSwitcher : MonoBehaviour
         panel.SetActive(true);
         opened = this;
 
+        // 面板从右侧滑入时盖住了右上角的三个子页签按钮，
+        // 点 shebeixinxi 等会先命中面板（面板没有点击处理），看起来像没反应。
+        // 把页签移到同级最后，让它们显示和接收点击都在面板之上。
+        BringTabsToFront();
+
         if (rt == null) return;
 
         if (!restCached)
@@ -67,6 +75,32 @@ public class PanelSwitcher : MonoBehaviour
 
         StopAllCoroutines();
         StartCoroutine(Slide(rt, start, restPos, false));
+    }
+
+    /// <summary>把三个子页签移到 Canvas 同级最后，避免被滑入的信息面板挡住。</summary>
+    private void BringTabsToFront()
+    {
+        // 面板挂在 Canvas main3 的 panels 容器下，页签是 Canvas main3 的直接子物体。
+        // 只把页签移到 Canvas main3 的最后，就能整体排在 panels 容器之上。
+        Canvas canvas = panel.GetComponentInParent<Canvas>();
+        Transform scope = canvas != null ? canvas.transform : panel.transform.parent;
+        if (scope == null) return;
+
+        for (int i = 0; i < TabNames.Length; i++)
+        {
+            Transform tab = FindChild(scope, TabNames[i]);
+            if (tab != null) tab.SetAsLastSibling();
+        }
+    }
+
+    private static Transform FindChild(Transform parent, string name)
+    {
+        for (int i = 0; i < parent.childCount; i++)
+        {
+            Transform child = parent.GetChild(i);
+            if (child.name == name) return child;
+        }
+        return null;
     }
 
     private void Close()
