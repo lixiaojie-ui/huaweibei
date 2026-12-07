@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using System.Text.RegularExpressions;
 using UnityEngine;
 using UnityEngine.UI;
@@ -9,7 +8,8 @@ namespace Daima
     /// Canvas main2 右侧两张卡的悬停提示：
     /// 1) 综合达成率走势（trendArea）：标题 + 目标 + 当前值
     /// 2) 设备维修效率（rowLbl 行）：工序 + 处理时长 + 目标 + 是否超标
-    /// 提示框沿用统一样式（226×100、字号 12≈16px）。
+    /// 提示框统一使用 ChartHoverTooltipView（18px、宽 375、行高 27），
+    /// 内容在悬停瞬间读取，数据刷新后不会停留在旧值。
     /// </summary>
     public static class CardChartHoverBinder
     {
@@ -19,14 +19,15 @@ namespace Daima
             Transform canvas = DashboardBindUtil.FindCanvas("Canvas main2");
             if (canvas == null) return;
 
-            Font font = DashboardTablesController.LoadBuiltinFont();
+            ChartHoverTooltipView view = ChartHoverBootstrap.GetSharedView(canvas);
+            if (view == null) return;
 
-            BindTrendArea(canvas, font);
-            BindRepairRows(canvas, font);
-            BindRepairTracks(canvas, font);
+            BindTrendArea(canvas, view);
+            BindRepairRows(canvas, view);
+            BindRepairTracks(canvas, view);
         }
 
-        static void BindTrendArea(Transform canvas, Font font)
+        static void BindTrendArea(Transform canvas, ChartHoverTooltipView view)
         {
             Transform area = Find(canvas, "trendArea");
             if (area == null) return;
@@ -34,22 +35,19 @@ namespace Daima
             Transform card = FindCard(area);
             if (card == null) return;
 
-            ChartTooltip tooltip = DashboardChartFactory.EnsureTooltip(card as RectTransform, font);
-            if (tooltip == null) return;
+            Attach(area, view, delegate
+            {
+                string title = Clean(TextOf(card, "trendTitle"));
+                string target = Clean(TextOf(card, "targetLbl"));
+                string current = Clean(TextOf(card, "endLbl"));
 
-            string title = Clean(TextOf(card, "trendTitle"));
-            string target = Clean(TextOf(card, "targetLbl"));
-            string current = Clean(TextOf(card, "endLbl"));
-
-            string content =
-                (string.IsNullOrEmpty(title) ? "综合达成率走势" : title) + "\n" +
-                "当前 " + (string.IsNullOrEmpty(current) ? "—" : current) + "\n" +
-                (string.IsNullOrEmpty(target) ? "目标 —" : target);
-
-            Attach(area, tooltip, content);
+                return (string.IsNullOrEmpty(title) ? "综合达成率走势" : title) + "\n" +
+                       "当前 " + (string.IsNullOrEmpty(current) ? "—" : current) + "\n" +
+                       (string.IsNullOrEmpty(target) ? "目标 —" : target);
+            });
         }
 
-        static void BindRepairRows(Transform canvas, Font font)
+        static void BindRepairRows(Transform canvas, ChartHoverTooltipView view)
         {
             Text[] all = canvas.GetComponentsInChildren<Text>(true);
             for (int i = 0; i < all.Length; i++)
@@ -60,24 +58,24 @@ namespace Daima
                 Transform card = FindCard(row.transform);
                 if (card == null || !IsRepairCard(card)) continue;
 
-                ChartTooltip tooltip = DashboardChartFactory.EnsureTooltip(card as RectTransform, font);
-                if (tooltip == null) continue;
+                Transform rowTransform = row.transform;
+                Attach(rowTransform, view, delegate
+                {
+                    string total = NearestHourText(card, rowTransform);
+                    string target = TargetText(card);
 
-                string total = NearestHourText(card, row.transform);
-                string target = TargetText(card);
+                    string content = Clean(row.text) + "\n" +
+                        "处理时长 " + (string.IsNullOrEmpty(total) ? "—" : total) + "\n" +
+                        (string.IsNullOrEmpty(target) ? "目标 —" : target);
 
-                string content = Clean(row.text) + "\n" +
-                    "处理时长 " + (string.IsNullOrEmpty(total) ? "—" : total) + "\n" +
-                    (string.IsNullOrEmpty(target) ? "目标 —" : target);
-
-                string extra = Overrun(total, target);
-                if (!string.IsNullOrEmpty(extra)) content += "\n" + extra;
-
-                Attach(row.transform, tooltip, content);
+                    string extra = Overrun(total, target);
+                    if (!string.IsNullOrEmpty(extra)) content += "\n" + extra;
+                    return content;
+                });
             }
         }
 
-        static void BindRepairTracks(Transform canvas, Font font)
+        static void BindRepairTracks(Transform canvas, ChartHoverTooltipView view)
         {
             Transform[] all = canvas.GetComponentsInChildren<Transform>(true);
             for (int i = 0; i < all.Length; i++)
@@ -88,21 +86,21 @@ namespace Daima
                 Transform card = FindCard(track);
                 if (card == null || !IsRepairCard(card)) continue;
 
-                ChartTooltip tooltip = DashboardChartFactory.EnsureTooltip(card as RectTransform, font);
-                if (tooltip == null) continue;
+                Transform trackTransform = track;
+                Attach(trackTransform, view, delegate
+                {
+                    string label = Clean(NearestText(card, trackTransform, "rowLbl"));
+                    string total = NearestHourText(card, trackTransform);
+                    string target = TargetText(card);
 
-                string label = Clean(NearestText(card, track, "rowLbl"));
-                string total = NearestHourText(card, track);
-                string target = TargetText(card);
+                    string content = (string.IsNullOrEmpty(label) ? "设备维修" : label) + "\n" +
+                        "处理时长 " + (string.IsNullOrEmpty(total) ? "—" : total) + "\n" +
+                        (string.IsNullOrEmpty(target) ? "目标 —" : target);
 
-                string content = (string.IsNullOrEmpty(label) ? "设备维修" : label) + "\n" +
-                    "处理时长 " + (string.IsNullOrEmpty(total) ? "—" : total) + "\n" +
-                    (string.IsNullOrEmpty(target) ? "目标 —" : target);
-
-                string extra = Overrun(total, target);
-                if (!string.IsNullOrEmpty(extra)) content += "\n" + extra;
-
-                Attach(track, tooltip, content);
+                    string extra = Overrun(total, target);
+                    if (!string.IsNullOrEmpty(extra)) content += "\n" + extra;
+                    return content;
+                });
             }
         }
 
@@ -202,18 +200,18 @@ namespace Daima
             return match.Success && float.TryParse(match.Value, out value);
         }
 
-        static void Attach(Transform target, ChartTooltip tooltip, string content)
+        static void Attach(Transform target, ChartHoverTooltipView view, System.Func<string> provider)
         {
-            if (target == null) return;
+            if (target == null || view == null) return;
 
             Graphic graphic = target.GetComponent<Graphic>();
             if (graphic == null) return;
             graphic.raycastTarget = true;
 
-            ChartTooltipTrigger trigger = target.GetComponent<ChartTooltipTrigger>();
-            if (trigger == null) trigger = target.gameObject.AddComponent<ChartTooltipTrigger>();
-            trigger.tooltip = tooltip;
-            trigger.content = content;
+            ChartHoverTooltipItem item = target.GetComponent<ChartHoverTooltipItem>();
+            if (item == null) item = target.gameObject.AddComponent<ChartHoverTooltipItem>();
+            item.view = view;
+            item.contentProvider = provider;
         }
 
         static Transform FindCard(Transform target)

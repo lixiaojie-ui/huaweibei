@@ -135,9 +135,10 @@ namespace Daima
         /// </summary>
         void RefreshRuntimeCharts(DashboardSnapshot snapshot)
         {
-            // AGV 调度与物料库存是场景里手写的图，运行时给它们补上悬停提示
+            // AGV 调度是场景里手写的图，运行时给它补上悬停提示
+            // 物料库存的提示由 ChartHoverBootstrap 的 ChartHoverTooltipView 提供（外层大框），
+            // 这里不再重复绑定，避免同一圆环同时弹出两个提示框
             DashboardChartFactory.BindAgvTooltips(image2, snapshot.agv, font);
-            DashboardChartFactory.BindInventoryTooltips(image5, snapshot.inventoryKpi, font);
 
             if (image3 != null && snapshot.loads != null && snapshot.loads.Count > 0)
             {

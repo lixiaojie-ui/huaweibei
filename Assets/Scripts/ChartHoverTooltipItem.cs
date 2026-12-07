@@ -14,14 +14,24 @@ namespace Daima
         public ChartHoverTooltipView view;
         public string content;
 
+        /// <summary>需要按悬停瞬间的实时数值生成内容时使用（优先于 content）。</summary>
+        public System.Func<string> contentProvider;
+
+        public string ResolveContent()
+        {
+            if (contentProvider == null) return content;
+            string value = contentProvider();
+            return string.IsNullOrEmpty(value) ? content : value;
+        }
+
         public void OnPointerEnter(PointerEventData eventData)
         {
-            if (view != null) view.Show(content, eventData.position);
+            if (view != null) view.Show(ResolveContent(), eventData.position);
         }
 
         public void OnPointerMove(PointerEventData eventData)
         {
-            if (view != null) view.Show(content, eventData.position);
+            if (view != null) view.Show(ResolveContent(), eventData.position);
         }
 
         public void OnPointerExit(PointerEventData eventData)
@@ -31,7 +41,7 @@ namespace Daima
 
         public void OnPointerClick(PointerEventData eventData)
         {
-            if (view != null) view.Show(content, eventData.position);
+            if (view != null) view.Show(ResolveContent(), eventData.position);
         }
 
         void OnEnable()
@@ -100,7 +110,7 @@ namespace Daima
                 return;
             }
 
-            if (hit.view != null) hit.view.Show(hit.content, pointer);
+            if (hit.view != null) hit.view.Show(hit.ResolveContent(), pointer);
             last = hit;
         }
 

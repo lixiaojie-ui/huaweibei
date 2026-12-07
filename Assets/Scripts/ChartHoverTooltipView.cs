@@ -140,7 +140,7 @@ namespace Daima
             // 每个图表用自己所属 Canvas 的提示框，避免挂了别的（已隐藏）Canvas 导致提示框看不见
             ChartHoverTooltipView agvView = CreateView(agvChart);
             // 设备阵列提示框字号放大 50%
-            ChartHoverTooltipView equipView = CreateView(equipChart, 1.5f);
+            ChartHoverTooltipView equipView = CreateView(equipChart);
 
             Transform rightChart = loadChart != null ? loadChart :
                 (routeChart != null ? routeChart : stockChart);
@@ -213,6 +213,15 @@ namespace Daima
             probe = go.AddComponent<ChartHoverProbe>();
         }
 
+        static ChartHoverTooltipView sharedView;
+
+        /// <summary>供其他运行时绑定器复用的统一大号提示框（18px / 宽 375 / 行高 27）。</summary>
+        public static ChartHoverTooltipView GetSharedView(Transform anchor)
+        {
+            if (sharedView == null) sharedView = CreateView(anchor);
+            return sharedView;
+        }
+
         static ChartHoverTooltipView CreateView(Transform chart, float scale = 1f)
         {
             if (chart == null) return null;
@@ -224,9 +233,9 @@ namespace Daima
             go.transform.SetParent(canvas.transform, false);
 
             var view = go.AddComponent<ChartHoverTooltipView>();
-            view.fontSize = Mathf.RoundToInt(12f * scale);
-            view.panelWidth = 250f * scale;
-            view.lineHeight = 18f * scale;
+            view.fontSize = Mathf.RoundToInt(18f * scale);
+            view.panelWidth = 375f * scale;
+            view.lineHeight = 27f * scale;
             view.Build(canvas);
             return view;
         }
@@ -428,22 +437,33 @@ namespace Daima
 
             for (int i = 0; i < tracks.Count; i++)
             {
-                string process = i < routes.Count && routes[i] != null ? routes[i].text : "工序 " + (i + 1);
-                float rate = i < percents.Count && percents[i] != null ? ParseFloat(percents[i].text) : 0f;
+                // 悬停时按当前文字实时计算，接口刷新后提示框内容同步更新
+                AddHover(tracks[i], view, RouteProvider(routes, plans, percents, i));
+            }
+        }
+
+        static System.Func<string> RouteProvider(List<Text> routes, List<Text> plans,
+                                                 List<Text> percents, int index)
+        {
+            return () =>
+            {
+                string process = index < routes.Count && routes[index] != null
+                    ? routes[index].text : "工序 " + (index + 1);
+                float rate = index < percents.Count && percents[index] != null
+                    ? ParseFloat(percents[index].text) : 0f;
 
                 int planned = 0, completed = 0;
-                if (i < plans.Count && plans[i] != null)
-                    ParseBatchPair(plans[i].text, out planned, out completed);
+                if (index < plans.Count && plans[index] != null)
+                    ParseBatchPair(plans[index].text, out planned, out completed);
                 if (completed <= 0 && rate > 0f)
                     completed = Mathf.RoundToInt(planned * rate / 100f);
 
                 string status = rate >= 100f ? "已完成" : rate >= 80f ? "正常推进" : rate >= 60f ? "偏慢" : "滞后";
 
-                string content = process + "\n计划批次 " + planned + " 批\n完成批次 " + completed +
-                                 " 批\n执行进度 " + rate.ToString("0.0", CultureInfo.InvariantCulture) +
-                                 "%\n状态 " + status;
-                AddHover(tracks[i], view, content);
-            }
+                return process + "\n计划批次 " + planned + " 批\n完成批次 " + completed +
+                       " 批\n执行进度 " + rate.ToString("0.0", CultureInfo.InvariantCulture) +
+                       "%\n状态 " + status;
+            };
         }
 
         static void ParseBatchPair(string text, out int planned, out int completed)
@@ -496,8 +516,21 @@ namespace Daima
             for (int i = 0; i < arcs.Count; i++)
             {
                 int vi = NearestIndex(values, CenterX(arcs[i].rectTransform));
-                AddHover(arcs[i], view, StockContent(labels, values, vi, total));
+                // 悬停时按当前文字实时计算，接口刷新数值后提示框不会停留在旧数据
+                AddHover(arcs[i], view, StockProvider(labels, values, vi));
             }
+        }
+
+        static System.Func<string> StockProvider(List<Text> labels, List<Text> values, int index)
+        {
+            return () =>
+            {
+                int total = 0;
+                for (int i = 0; i < values.Count; i++)
+                    if (values[i] != null) total += ParseInt(values[i].text);
+
+                return StockContent(labels, values, index, total);
+            };
         }
 
         static string StockContent(List<Text> labels, List<Text> values, int index, int total)
@@ -517,6 +550,17 @@ namespace Daima
 
         static void AddHover(Graphic target, ChartHoverTooltipView view, string content)
         {
+            SetHover(target, view, content, null);
+        }
+
+        static void AddHover(Graphic target, ChartHoverTooltipView view, System.Func<string> provider)
+        {
+            SetHover(target, view, null, provider);
+        }
+
+        static void SetHover(Graphic target, ChartHoverTooltipView view, string content,
+                             System.Func<string> provider)
+        {
             if (target == null) return;
 
             target.raycastTarget = true;
@@ -525,6 +569,7 @@ namespace Daima
 
             item.view = view;
             item.content = content;
+            item.contentProvider = provider;
         }
 
         static List<Image> CollectImages(Transform root, string name)
@@ -637,6 +682,15 @@ namespace Daima
         {
             Transform chart = FindDeep(title, null);
             if (chart != null) return chart;
+
+            // 卡片被重命名（如「Image-各工序配方执行进度」）或生成根带「__Table_」前缀时，
+            // 名字已不等于标题，这里按标题后缀再匹配一次
+            Transform[] all = Object.FindObjectsOfType<Transform>(true);
+            foreach (Transform t in all)
+            {
+                if (!t.name.EndsWith(title, System.StringComparison.Ordinal)) continue;
+                if (t.name.StartsWith("Image-") || t.name.StartsWith("__Table_")) return t;
+            }
 
             return FindDeep(panelName, "Canvas right");
         }

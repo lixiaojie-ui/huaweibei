@@ -14,6 +14,8 @@ namespace Daima
         public Text[] rowLabels = new Text[0];
         public Text[] rowValues = new Text[0];
         public float uiScale = 1f;
+        public int titleFontSize = 22;
+        public int rowFontSize = 17;
 
         const float PadX = 7f;
         const float PadY = 5f;
@@ -32,28 +34,29 @@ namespace Daima
             root.gameObject.SetActive(true);
             root.SetAsLastSibling();
 
+            int fs = rowFontSize > 0 ? rowFontSize : FontSize;
+
             if (title != null)
             {
                 title.text = titleText;
-                title.fontSize = FontSize;
+                title.fontSize = titleFontSize > 0 ? titleFontSize : fs;
                 title.gameObject.SetActive(!string.IsNullOrEmpty(titleText));
             }
 
             int count = Mathf.Min(labels != null ? labels.Length : 0, rowLabels.Length);
             for (int i = 0; i < rowLabels.Length; i++)
             {
-                if (rowLabels[i] != null) rowLabels[i].fontSize = FontSize;
-                if (rowValues[i] != null) rowValues[i].fontSize = FontSize;
+                if (rowLabels[i] != null) rowLabels[i].fontSize = fs;
+                if (rowValues[i] != null) rowValues[i].fontSize = fs;
             }
 
             float padX = PadX * uiScale;
             float padY = PadY * uiScale;
-            float titleH = TitleHeight * uiScale;
+            float titleH = Mathf.Max(TitleHeight * uiScale, fs * 1.45f);
             float titleGap = TitleGap * uiScale;
-            float rowH = RowHeight * uiScale;
+            float rowH = Mathf.Max(RowHeight * uiScale, fs * 1.55f);
             float gap = Gap * uiScale;
             float width = BoxWidth * uiScale;
-            float height = BoxHeight * uiScale;
 
             for (int i = 0; i < rowLabels.Length; i++)
             {
@@ -68,6 +71,9 @@ namespace Daima
                 Color c = ParseColor(valueColors != null && i < valueColors.Length ? valueColors[i] : "#eaf6ff");
                 rowValues[i].color = c;
             }
+
+            bool hasTitle = title != null && title.gameObject.activeSelf;
+            float height = padY * 2f + (hasTitle ? titleH + titleGap : 0f) + count * rowH;
 
             root.sizeDelta = new Vector2(width, height);
             if (background != null)

@@ -102,7 +102,6 @@ namespace Daima
             Transform rightRoot = right != null ? right : canvas;
 
             Transform statusCard = FindSlot(leftRoot, "Image1", "eqV");
-            Transform loadCard = FindSlot(leftRoot, "Image2", "bx0");
             Transform healthCard = FindSlot(rightRoot, "Image1", "trendArea");
             Transform repairCard = FindSlot(rightRoot, "Image-设备维修效率", "repSeg");
 
@@ -115,8 +114,8 @@ namespace Daima
             if (statusCard != null) ApplyStatusCard(statusCard, root, kpi, healthIndex);
             else Missing("Image1(eqV)");
 
-            if (loadCard != null) ApplyLoadCard(loadCard, root, kpi);
-            else Missing("Image2(bx0)");
+            // 「设备负载」柱图保留场景里手工排好的高低错落数据（图二效果），运行时不用接口数据覆盖。
+            // 接口数据里几乎所有设备的峰值/当前负载都在 95~99%，一旦覆盖，柱子就会几乎等高、失去层次。
 
             if (healthCard != null) ApplyHealthCard(healthCard, root, kpi, healthIndex);
             else Missing("Image1(trendArea)");
@@ -233,14 +232,15 @@ namespace Daima
             RectTransform cardRect = card as RectTransform;
             if (cardRect == null) return;
 
-            Font font = DashboardTablesController.LoadBuiltinFont();
-            ChartTooltip tooltip = DashboardChartFactory.EnsureTooltip(cardRect, font);
-            if (tooltip == null) return;
+            // 与其他页面统一使用大号提示框（18px / 宽 375），避免 main2 的提示偏小
+            ChartHoverTooltipView view = ChartHoverBootstrap.GetSharedView(cardRect);
+            if (view == null) return;
 
-            ChartTooltipTrigger trigger = hit.GetComponent<ChartTooltipTrigger>();
-            if (trigger == null) trigger = hit.gameObject.AddComponent<ChartTooltipTrigger>();
-            trigger.tooltip = tooltip;
-            trigger.content = BuildFaultTooltip(root, kpi);
+            ChartHoverTooltipItem item = hit.GetComponent<ChartHoverTooltipItem>();
+            if (item == null) item = hit.gameObject.AddComponent<ChartHoverTooltipItem>();
+            item.view = view;
+            item.content = BuildFaultTooltip(root, kpi);
+            item.contentProvider = null;
         }
 
         static string BuildFaultTooltip(EquipmentDashboardRoot root, EquipmentKpi kpi)
@@ -601,6 +601,13 @@ namespace Daima
             {
                 int cmp = b.peak_load_pct.CompareTo(a.peak_load_pct);
                 if (cmp != 0) return cmp;
+
+                // 峰值几乎都是 99%，之前按设备名打破平局，会把「故障、当前负载只有 1%」的设备
+                // 排到第一位，导致第一根「当前负载」柱子几乎看不见。
+                // 改为峰值相同时按当前负载从高到低，保证排在前面的都是真正在负载运行的设备。
+                cmp = b.load_pct.CompareTo(a.load_pct);
+                if (cmp != 0) return cmp;
+
                 return string.CompareOrdinal(a.device_name, b.device_name);
             });
 

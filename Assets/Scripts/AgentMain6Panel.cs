@@ -79,6 +79,7 @@ public class AgentMain6Panel : MonoBehaviour
 
     string voiceBaseText = string.Empty;
     string voiceHypothesis = string.Empty;
+    string lastVoiceAppliedText = string.Empty;
 
     GameObject typingRow;
     UIRoundRect[] thinkingDots;
@@ -1004,7 +1005,18 @@ public class AgentMain6Panel : MonoBehaviour
 
         if (ui.input != null) ui.input.DeactivateInputField();
 
-        voiceBaseText = CleanQuestion(ui.input != null ? ui.input.text : string.Empty);
+        string currentInput = ui.input != null ? (ui.input.text ?? string.Empty) : string.Empty;
+
+        // 输入框里还是上一轮语音留下的文字时，新一轮从空白开始，
+        // 避免「上次说的话 + 这次说的话」越叠越长；手动打的字则保留。
+        if (currentInput.Length > 0 && currentInput == lastVoiceAppliedText)
+        {
+            currentInput = string.Empty;
+            if (ui.input != null) ui.input.text = string.Empty;
+        }
+
+        voiceBaseText = CleanQuestion(currentInput);
+        lastVoiceAppliedText = currentInput;
         voiceGotResult = false;
         voiceHypothesis = string.Empty;
 
@@ -1020,7 +1032,7 @@ public class AgentMain6Panel : MonoBehaviour
         listening = true;
         SetListeningUI(true);
         AgentMain6UI.SetVoiceReady(ui, true);
-        SetStatus("正在聆听，请说话…（再点一次麦克风结束）", AgentMain6UI.RecordingText);
+        SetStatus("正在聆听，请说话…（停顿约 2 秒自动发送）", AgentMain6UI.RecordingText);
         SetVoiceBar("正在聆听，请说话…", AgentMain6UI.RecordingText);
     }
 
@@ -1036,6 +1048,13 @@ public class AgentMain6Panel : MonoBehaviour
 
         suppressVoiceComplete = false;
 
+        // 停止时把最后一段（Vosk 的 FinalResult）也取出来，避免只保留实时部分。
+        if (voice != null)
+        {
+            string final = CleanQuestion(voice.LastResultText);
+            if (final.Length > partial.Length) partial = final;
+        }
+
         listening = false;
         voiceGotResult = false;
         voiceHypothesis = string.Empty;
@@ -1048,6 +1067,7 @@ public class AgentMain6Panel : MonoBehaviour
                 string combined = baseText.Length > 0 ? baseText + " " + partial : partial;
                 ui.input.text = combined;
                 ui.input.caretPosition = combined.Length;
+                lastVoiceAppliedText = combined;
                 SetStatus("已停止聆听，识别内容已填入输入框，可编辑后发送。",
                           AgentMain6UI.TextMuted);
                 SetVoiceBar(idleVoiceHint, AgentMain6UI.TextMuted);
@@ -1059,6 +1079,13 @@ public class AgentMain6Panel : MonoBehaviour
                 SetVoiceBar(idleVoiceHint, AgentMain6UI.TextMuted);
                 FocusInput();
             }
+        }
+        else if (ui != null && ui.input != null)
+        {
+            // 取消聆听（发送问题、切页等）时，把输入框恢复成开始说话前的文字。
+            ui.input.text = baseText;
+            ui.input.caretPosition = baseText.Length;
+            lastVoiceAppliedText = baseText;
         }
     }
 
@@ -1098,13 +1125,43 @@ public class AgentMain6Panel : MonoBehaviour
     {
         if (!listening) return;
 
+        if (ui != null && ui.input != null)
+        {
+            string current = ui.input.text ?? string.Empty;
+
+            // 用户在聆听过程中手动改/删了输入框（比如把上一句删掉）：
+            // 以当前内容为新的起点，同时重置识别缓存，旧文字不会再被加回来。
+            if (current != lastVoiceAppliedText)
+            {
+                voiceBaseText = CleanQuestion(current);
+                voiceHypothesis = string.Empty;
+                if (voice != null) voice.ResetTranscript();
+                lastVoiceAppliedText = current;
+                return;
+            }
+        }
+
         voiceHypothesis = text ?? string.Empty;
+
+        // 实时把「正在说的话」写进对话框，用户能立刻看到识别效果。
+        string spoken = CleanQuestion(voiceHypothesis);
+        if (ui != null && ui.input != null)
+        {
+            string combined = voiceBaseText.Length > 0
+                ? voiceBaseText + " " + spoken
+                : spoken;
+            ui.input.text = combined;
+            ui.input.caretPosition = combined.Length;
+            lastVoiceAppliedText = combined;
+        }
+
         string preview = voiceHypothesis.Trim();
         if (preview.Length > 46) preview = preview.Substring(0, 46) + "…";
 
         SetVoiceBar(preview.Length == 0 ? "正在聆听，请说话…" : "正在聆听：" + preview,
                     AgentMain6UI.RecordingText);
-        SetStatus("正在聆听…再点一次麦克风结束", AgentMain6UI.RecordingText);
+        SetStatus("正在聆听…停顿约 2.4 秒自动发送，再点一次麦克风可提前结束",
+                  AgentMain6UI.RecordingText);
     }
 
     void OnVoiceResult(string text)
@@ -1123,6 +1180,7 @@ public class AgentMain6Panel : MonoBehaviour
         {
             ui.input.text = combined;
             ui.input.caretPosition = combined.Length;
+            lastVoiceAppliedText = combined;
         }
 
         listening = false;
@@ -1388,7 +1446,7 @@ public class AgentMain6Panel : MonoBehaviour
 
     static string CleanSpeech(string text)
     {
-        string value = ToDisplayText(text);
+        string value = MarkdownTableUI.ToSpeechText(ToDisplayText(text));
         if (string.IsNullOrEmpty(value)) return string.Empty;
 
         value = value.Replace("\r", "\n").Replace('\r', '\n');
