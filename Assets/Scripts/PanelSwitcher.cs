@@ -1,6 +1,7 @@
 using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
+using UnityEngine.UI;
 
 /// <summary>
 /// 挂在按钮上：点一下面板从右侧滑入，再点一下滑出屏幕；
@@ -18,11 +19,67 @@ public class PanelSwitcher : MonoBehaviour
     private static readonly List<PanelSwitcher> all = new List<PanelSwitcher>();
     private static PanelSwitcher opened;
 
+    // 所有 PanelSwitcher 控制的面板，用来判断点到的按钮是不是在面板内部。
+    private static readonly List<Transform> panelRoots = new List<Transform>();
+
     // 右上角的三个子页签：面板滑入后会盖住它们，需要保持在面板之上。
     private static readonly string[] TabNames = { "chanxianzonglan", "shenchandonghua", "shebeixinxi" };
 
     private Vector2 restPos;
     private bool restCached;
+
+    /// <summary>
+    /// 面板打开时，点场景里任意其他按钮都要把面板收起来。
+    /// 原来只有“另一个 PanelSwitcher 面板打开”才会自动关闭，
+    /// 点到成品机械臂这类不控制面板的按钮时，一混/二混/预混料面板会一直留着。
+    /// </summary>
+    [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
+    private static void HookAllButtons()
+    {
+        panelRoots.Clear();
+        PanelSwitcher[] switchers = Object.FindObjectsOfType<PanelSwitcher>(true);
+        for (int i = 0; i < switchers.Length; i++)
+        {
+            if (switchers[i] != null && switchers[i].panel != null)
+                panelRoots.Add(switchers[i].panel.transform);
+        }
+
+        Button[] buttons = Object.FindObjectsOfType<Button>(true);
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            Button clicked = buttons[i];
+            if (clicked == null) continue;
+            clicked.onClick.AddListener(() => OnAnyButtonClicked(clicked));
+        }
+    }
+
+    private static void OnAnyButtonClicked(Button clicked)
+    {
+        if (opened == null || clicked == null) return;
+
+        // 点的是这个面板自己的开关按钮：交给 Toggle 处理（再点一下收起）。
+        if (clicked.transform == opened.transform) return;
+
+        // 点的是面板内部的按钮（子页签、面板里的操作按钮等），不要收起。
+        for (int i = 0; i < panelRoots.Count; i++)
+        {
+            Transform root = panelRoots[i];
+            if (root == null) continue;
+            if (clicked.transform == root || clicked.transform.IsChildOf(root)) return;
+        }
+
+        // 点页签切页面时，按钮所在画布会被关掉；滑出协程会被中断，
+        // 面板会卡在屏幕中间。这里直接隐藏，不再等 0.25 秒的滑出动画。
+        opened.HideImmediate();
+    }
+
+    /// <summary>不播放滑出动画，立刻隐藏面板。</summary>
+    private void HideImmediate()
+    {
+        if (panel == null) return;
+        if (opened == this) opened = null;
+        panel.SetActive(false);
+    }
 
     private void OnEnable() => all.Add(this);
     private void OnDisable() => all.Remove(this);
@@ -70,6 +127,14 @@ public class PanelSwitcher : MonoBehaviour
             restCached = true;
         }
 
+        // 按钮所在画布已经关掉时不能启动协程（例如脚本直接调用 Toggle），
+        // 直接把面板放到位，避免报 "Coroutine couldn't be started"。
+        if (!isActiveAndEnabled)
+        {
+            rt.anchoredPosition = restPos;
+            return;
+        }
+
         var start = restPos + new Vector2(rt.rect.width, 0f);
         rt.anchoredPosition = start;
 
@@ -109,8 +174,10 @@ public class PanelSwitcher : MonoBehaviour
         if (opened == this) opened = null;
 
         var rt = panel.GetComponent<RectTransform>();
-        if (rt == null || !restCached)
+        if (rt == null || !restCached || !isActiveAndEnabled)
         {
+            // 点页签切走页面时，按钮所在的画布可能已经被一起关掉，
+            // 这时不能启动协程，直接收起面板。
             panel.SetActive(false);
             return;
         }

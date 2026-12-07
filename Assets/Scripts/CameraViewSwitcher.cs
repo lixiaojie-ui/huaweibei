@@ -11,6 +11,13 @@ namespace Daima
     /// </summary>
     public static class CameraViewSwitcher
     {
+        // 运行刚开始时两台相机的视角。鼠标转动/设备视角飞行后，
+        // 点页签按钮要回到这里，而不是保留用户调过的角度。
+        static Vector3 mainHomePosition;
+        static Quaternion mainHomeRotation;
+        static Vector3 altHomePosition;
+        static Quaternion altHomeRotation;
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Init()
         {
@@ -28,6 +35,11 @@ namespace Daima
                 return;
             }
 
+            mainHomePosition = main.transform.position;
+            mainHomeRotation = main.transform.rotation;
+            altHomePosition = alt.transform.position;
+            altHomeRotation = alt.transform.rotation;
+
             SetActive(main, alt, false);
 
             Button[] buttons = Object.FindObjectsOfType<Button>(true);
@@ -37,9 +49,47 @@ namespace Daima
 
                 string buttonName = button.gameObject.name;
                 if (buttonName == "TileButton3")
-                    button.onClick.AddListener(() => SetActive(main, alt, true));
+                    button.onClick.AddListener(() => ResetAndActivate(main, alt, true));
                 else if (buttonName.StartsWith("TileButton") || buttonName == "Button robot")
-                    button.onClick.AddListener(() => SetActive(main, alt, false));
+                    button.onClick.AddListener(() => ResetAndActivate(main, alt, false));
+            }
+        }
+
+        /// <summary>
+        /// 点 Canvas main1~main6 的页签：先停掉设备视角飞行，
+        /// 把两台相机都放回运行开始时的视角，再启用该页面对应的相机。
+        /// </summary>
+        static void ResetAndActivate(Camera main, Camera alt, bool useAlt)
+        {
+            StopFlight(main);
+            StopFlight(alt);
+
+            ResetCamera(main, mainHomePosition, mainHomeRotation);
+            ResetCamera(alt, altHomePosition, altHomeRotation);
+
+            SetActive(main, alt, useAlt);
+        }
+
+        static void StopFlight(Camera cam)
+        {
+            if (cam == null) return;
+
+            CameraSwitchToPoint flight = cam.GetComponent<CameraSwitchToPoint>();
+            if (flight != null) flight.StopAllCoroutines();
+        }
+
+        static void ResetCamera(Camera cam, Vector3 position, Quaternion rotation)
+        {
+            if (cam == null) return;
+
+            cam.transform.SetPositionAndRotation(position, rotation);
+
+            MouseCameraController mouse = cam.GetComponent<MouseCameraController>();
+            if (mouse != null)
+            {
+                // 设备视角飞行时鼠标控制会被关掉，这里恢复，并用初始视角重建轨道状态。
+                mouse.enabled = true;
+                mouse.SyncToCurrentView();
             }
         }
 

@@ -14,6 +14,36 @@ public class FloatingBillboard : MonoBehaviour
         public RectTransform rect;
         public Vector3 baseLocalScale;
         public float baseWorldHeight;   // 场景里原始缩放下的世界高度
+        public float visibleHeightFraction;   // 可见内容占图片高度的比例
+    }
+
+    /// <summary>
+    /// 图标可见内容（alpha 包围盒）在整张 PNG 里的高度占比。
+    /// 等屏幕尺寸按按钮矩形统一缩放，透明边小的图会显得更大：
+    /// AGV 生成图的可见内容占 39%，编号图只占 23%，要单独折算。
+    /// </summary>
+    static readonly Dictionary<string, float> VisibleHeight = new Dictionary<string, float>
+    {
+        { "jimeng-2026-12-04-1010-d7d33a0155d3c1cde8455e78fb566006生成一个相同风格_", 0.3932f },
+    };
+
+    // 大多数设备图片的可见内容约占图片高度的 23.5%，以它作为统一目标。
+    const float ReferenceVisibleFraction = 0.2357f;
+
+    static float VisibleHeightFractionOf(Sprite sprite)
+    {
+        string key = sprite != null
+            ? (sprite.texture != null ? sprite.texture.name : sprite.name)
+            : null;
+        if (!string.IsNullOrEmpty(key))
+        {
+            int dot = key.LastIndexOf('.');
+            if (dot > 0) key = key.Substring(0, dot);
+
+            float fraction;
+            if (VisibleHeight.TryGetValue(key, out fraction)) return fraction;
+        }
+        return ReferenceVisibleFraction;
     }
 
     readonly List<ScaledLabel> labels = new List<ScaledLabel>();
@@ -96,11 +126,15 @@ public class FloatingBillboard : MonoBehaviour
                 RectTransform rect = child as RectTransform;
                 if (button == null || rect == null) continue;
 
+                Image image = button.targetGraphic as Image;
+                if (image == null) image = child.GetComponent<Image>();
+
                 labels.Add(new ScaledLabel
                 {
                     rect = rect,
                     baseLocalScale = rect.localScale,
                     baseWorldHeight = rect.rect.height * rect.lossyScale.y,
+                    visibleHeightFraction = VisibleHeightFractionOf(image != null ? image.sprite : null),
                 });
             }
 
@@ -146,7 +180,14 @@ public class FloatingBillboard : MonoBehaviour
                     ? Screen.height / orthoScale
                     : Screen.height / (depth * tanScale);
 
-                float k = buttonScreenHeight / (label.baseWorldHeight * pixelsPerUnit);
+                // 透明边大的图可见内容小，透明边小的图可见内容大。
+                // 按可见内容高度折算目标矩形高度，所有图标的可见大小才一致。
+                float fraction = label.visibleHeightFraction > 0.0001f
+                    ? label.visibleHeightFraction
+                    : ReferenceVisibleFraction;
+                float targetScreenHeight = buttonScreenHeight * ReferenceVisibleFraction / fraction;
+
+                float k = targetScreenHeight / (label.baseWorldHeight * pixelsPerUnit);
                 label.rect.localScale = label.baseLocalScale * k;
             }
         }

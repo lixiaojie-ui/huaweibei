@@ -17,9 +17,18 @@ using UnityEngine;
 [DisallowMultipleComponent]
 public class RobotPalletizer : MonoBehaviour
 {
-    public const string CodeVersion = "20261130g";
+    public const string CodeVersion = "20261203a";
     [Header("自动查找")]
     public string robotRootName = "机器人 1";
+
+    [Header("多单元（第二套用；第一套保持默认）")]
+    public Transform cellRoot;              // 本单元根节点；为空=全局查找（第一套）
+    public Transform agvGroupRoot;          // 本单元 AGV 车辆所在根；为空=全局
+    public Vector3 worldOffset;             // 本单元相对第一套的世界偏移（X/Z 用于环线、障碍、库位）
+    public string conveyorName = "滚轮线";
+    public string palletGroupName = "码垛";
+    public string[] rackNames = new string[] { "码垛导轨_A1", "码垛导轨_A1 (1)" };
+    public string[] spareRackNames = new string[0];   // 空料架原型名；为空则用 码垛 (6)/(7)
 
     [Header("AGV 搬运")]
     public bool enableAgv = true;
@@ -88,6 +97,8 @@ public class RobotPalletizer : MonoBehaviour
     Transform rackA, rackB;                // 码垛位上的导轨（直接在上面码垛）
     Transform spareA, spareB;              // 码满后补位的备用料架（码垛 (6)/(7)）
     Vector3 stationA, stationB;            // 两个码垛位（场景 码垛导轨_A1 的位置）
+    float[] stationSurface = new float[2]; // 各工位槽位基准面（托盘顶面）
+    float[] stationFoot = new float[2];    // 各工位参考料架的水平尺寸（备用料架按它适配）
     bool racksReady;
     Transform palletA, palletB;            // 料架上的托盘
     float liftTopStart;
@@ -139,6 +150,12 @@ public class RobotPalletizer : MonoBehaviour
     // 固定角色：1=送空料架，2=运成品，3=备用（1/2 忙时顶上），4=待命
     Transform agvDeliver, agvHaul, agvBackup;
     bool[] agvCarBusy;
+
+    // 两套单元共用同一条绿色环线：跨单元的车辆也要互相看得见、互相让，否则会穿模/叠在一起
+    static readonly List<Transform> allAgvs = new List<Transform>();
+    static readonly List<Transform> busyAgvs = new List<Transform>();
+    // 车间范围（展示车间场景包围盒再向内收 0.5m）：AGV 任何情况下都不许开出车间
+    const float hallMinX = -125.4f, hallMaxX = -111.3f, hallMinZ = -49.3f, hallMaxZ = -27.2f;
 
     // 循环演示：料架/托盘用模板不断克隆补充，库位循环复用
     Transform rackProto;
@@ -205,15 +222,22 @@ public class RobotPalletizer : MonoBehaviour
         timer = 0.6f;
         phase = Phase.Idle;
         // 空闲 AGV 沿绿色通道巡游（被任务占用时自动停，任务结束自动恢复）
-        // 开局把车均匀分散到环线上，避免都从停车位挤向同一个路径点
+        // 两套单元共用同一条环线：按场景里全部 AGV 的统一编号均匀分布，
+        // 两套各自 Start 时算出来的分配一致，不会把车叠在同一个点上
         if (enableAgv && agvPool != null && agvPool.Length > 0)
         {
-            int stride = Mathf.Max(1, CruiseLoop.Length / agvPool.Length);
+            var all = new List<Transform>();
+            foreach (var t in Resources.FindObjectsOfTypeAll<Transform>())
+                if (t != null && t.gameObject.scene.IsValid() && t.gameObject.activeInHierarchy && t.name.StartsWith("AGV小车"))
+                    all.Add(t);
+            all.Sort((a, b) => a.GetInstanceID().CompareTo(b.GetInstanceID()));
+            int total = Mathf.Max(1, all.Count);
             for (int i = 0; i < agvPool.Length; i++)
             {
-                int wp0 = (i * stride) % CruiseLoop.Length;
-                Vector3 p0 = new Vector3(CruiseLoop[wp0].x, agvGroundY, CruiseLoop[wp0].z);
-                Vector3 nxt = CruiseLoop[(wp0 + 1) % CruiseLoop.Length];
+                int gi = Mathf.Max(0, all.IndexOf(agvPool[i]));
+                int wp0 = (gi * CruiseLoop.Length / total) % CruiseLoop.Length;
+                Vector3 p0 = LoopPoint(wp0);
+                Vector3 nxt = LoopPoint((wp0 + 1) % CruiseLoop.Length);
                 Vector3 dir = new Vector3(nxt.x - p0.x, 0f, nxt.z - p0.z);
                 if (dir.sqrMagnitude < 1e-4f) dir = Vector3.forward;
                 agvPool[i].position = p0;
@@ -228,9 +252,14 @@ public class RobotPalletizer : MonoBehaviour
     // =========================================================
     bool Setup()
     {
-        var rootGO = GameObject.Find(robotRootName);
-        if (rootGO == null) { Debug.LogError("[RobotPalletizer] 找不到 " + robotRootName); return false; }
-        robot = rootGO.transform;
+        Transform robotT = cellRoot != null ? FindDeep(cellRoot, robotRootName) : null;
+        if (robotT == null)
+        {
+            var rootGO = GameObject.Find(robotRootName);
+            robotT = rootGO != null ? rootGO.transform : null;
+        }
+        if (robotT == null) { Debug.LogError("[RobotPalletizer] 找不到 " + robotRootName); return false; }
+        robot = robotT;
 
         baseJoint = FindDeep(robot, "底座");
         shoulder = FindDeep(robot, "肩");
@@ -244,11 +273,9 @@ public class RobotPalletizer : MonoBehaviour
         rail = FindDeep(robot, "滑轨");
         if (gripperBody == null) gripperBody = gripper;
 
-        var cGO = GameObject.Find("滚轮线");
-        var pGO = GameObject.Find("码垛");
-        conveyor = cGO != null ? cGO.transform : null;
-        palletGroup = pGO != null ? pGO.transform : null;
-        if (conveyor == null || palletGroup == null) { Debug.LogError("[RobotPalletizer] 找不到 滚轮线 或 码垛"); return false; }
+        conveyor = FindInCell(conveyorName);
+        palletGroup = FindInCell(palletGroupName);
+        if (conveyor == null || palletGroup == null) { Debug.LogError("[RobotPalletizer] 找不到 " + conveyorName + " 或 " + palletGroupName); return false; }
         if (baseJoint == null || shoulder == null || wrist == null || slideNode == null) { Debug.LogError("[RobotPalletizer] 找不到关节节点"); return false; }
 
         // FBX 里“肩”的轴心在立柱顶端，大臂网格却挂在它下面：直接转肩会让整根立柱倾倒、离开底座。
@@ -390,6 +417,15 @@ public class RobotPalletizer : MonoBehaviour
         return null;
     }
 
+    /// <summary>优先在本单元机器人/单元根下按名字查找，找不到再退回全局（第一套兼容）。</summary>
+    Transform FindInCell(string n)
+    {
+        if (robot != null) { var t = FindDeep(robot, n); if (t != null) return t; }
+        if (cellRoot != null) { var t = FindDeep(cellRoot, n); if (t != null) return t; }
+        var g = GameObject.Find(n);
+        return g != null ? g.transform : null;
+    }
+
     static bool IsRealBox(Transform t)
     {
         if (!t.name.StartsWith("Box_")) return false;
@@ -422,19 +458,36 @@ public class RobotPalletizer : MonoBehaviour
         // 排列方式照抄 机器人 1 / 码垛 这一组（Box_08 … Box_37 共 30 箱），
         // 原样铺到两个码垛位（码垛导轨_A1）上：6 层 × 5 箱。
         var spots = new List<Transform>();
-        foreach (var g in Resources.FindObjectsOfTypeAll<GameObject>())
+        var rackSet = new HashSet<string>(rackNames ?? new string[0]);
+        if (cellRoot != null)
         {
-            if (!g.scene.IsValid()) continue;
-            if (g.name == "码垛导轨_A1" || g.name == "码垛导轨_A1 (1)") spots.Add(g.transform);
+            foreach (var t in cellRoot.GetComponentsInChildren<Transform>(true))
+                if (rackSet.Contains(t.name)) spots.Add(t);
+        }
+        else
+        {
+            foreach (var g in Resources.FindObjectsOfTypeAll<GameObject>())
+            {
+                if (!g.scene.IsValid()) continue;
+                if (rackSet.Contains(g.name)) spots.Add(g.transform);
+            }
         }
         spots.Sort((a, b) => a.position.z.CompareTo(b.position.z));
-        if (spots.Count < 1) { Debug.LogError("[RobotPalletizer] 找不到 码垛导轨_A1"); return; }
+        if (spots.Count < 1) { Debug.LogError("[RobotPalletizer] 找不到码垛导轨"); return; }
         rackA = spots[0];
         rackB = spots.Count > 1 ? spots[1] : null;
         stationA = rackA.position;
         stationB = rackB != null ? rackB.position : rackA.position;
-        spareA = FindSceneObject("码垛 (6)", "码垛 (53)");
-        spareB = FindSceneObject("码垛 (7)", "码垛 (53)");
+        if (spareRackNames != null && spareRackNames.Length >= 2)
+        {
+            spareA = FindSceneObject(spareRackNames[0], "码垛 (53)");
+            spareB = FindSceneObject(spareRackNames[1], "码垛 (53)");
+        }
+        else
+        {
+            spareA = FindSceneObject("码垛 (6)", "码垛 (53)");
+            spareB = FindSceneObject("码垛 (7)", "码垛 (53)");
+        }
         // 循环演示用的模板：备用料架（含导轨+托盘）留一套在库区当原型
         rackProto = spareA != null ? spareA : spareB;
         if (rackProto != null)
@@ -498,6 +551,7 @@ public class RobotPalletizer : MonoBehaviour
             if (rack == null) continue;
             Bounds rb = BoundsOf(rack.gameObject);
             Vector3 spot = rack == rackA ? stationA : stationB;
+            int wi = rack == rackA ? 0 : 1;
             float surfaceY = rb.max.y;
             Transform stationPallet = null;
             // 工位上放了托盘就码在托盘顶面（托盘是 机器人1/码垛 下的独立物体，
@@ -513,6 +567,8 @@ public class RobotPalletizer : MonoBehaviour
                 if (stationPallet == null) stationPallet = c;
             }
             if (rack == rackA) palletA = stationPallet; else palletB = stationPallet;   // 托盘随整垛被 AGV 顶走
+            stationSurface[wi] = surfaceY;                 // 该工位码垛槽位的基准高度
+            stationFoot[wi] = Mathf.Max(rb.size.x, rb.size.z);   // 该工位料架的参考水平尺寸
             int L = 0;
             foreach (var layer in layers)
             {
@@ -568,6 +624,7 @@ public class RobotPalletizer : MonoBehaviour
         {
             if (!g.scene.IsValid() || !g.activeInHierarchy) continue;
             if (!g.name.StartsWith("AGV小车")) continue;
+            if (agvGroupRoot != null && !g.transform.IsChildOf(agvGroupRoot)) continue;
             var rs = g.GetComponentsInChildren<Renderer>(true);
             if (rs.Length == 0) continue;
             var b = rs[0].bounds;
@@ -579,6 +636,9 @@ public class RobotPalletizer : MonoBehaviour
         agvGroundY = agvDriveHeight;
         agvPool = list.ToArray();
         agvPark = parks.ToArray();
+        // 登记到全局车辆表：另一套单元的车辆也能被看见（共用绿道）
+        for (int i = 0; i < agvPool.Length; i++)
+            if (agvPool[i] != null && !allAgvs.Contains(agvPool[i])) allAgvs.Add(agvPool[i]);
         agvDeckTop = new float[agvPool.Length];
         for (int i = 0; i < agvPool.Length; i++)
         {
@@ -620,14 +680,16 @@ public class RobotPalletizer : MonoBehaviour
 
     bool IsCarBusy(Transform t)
     {
-        int i = AgvIndexOf(t);
-        return agvCarBusy != null && i < agvCarBusy.Length && agvCarBusy[i];
+        if (t == null) return false;
+        busyAgvs.RemoveAll(x => x == null);
+        return busyAgvs.Contains(t);
     }
 
     void SetCarBusy(Transform t, bool b)
     {
-        int i = AgvIndexOf(t);
-        if (agvCarBusy != null && i < agvCarBusy.Length) agvCarBusy[i] = b;
+        if (t == null) return;
+        if (b) { if (!busyAgvs.Contains(t)) busyAgvs.Add(t); }
+        else busyAgvs.Remove(t);
     }
 
     /// <summary>优先用主机，主机忙则用备用；都忙返回 null（调用方等待）。</summary>
@@ -661,13 +723,13 @@ public class RobotPalletizer : MonoBehaviour
     /// <summary>开局：两台 AGV 把备用料架（码垛 (6)/(7)）从库区送到两个码垛位。</summary>
     IEnumerator DeliverRacks()
     {
-        yield return DeliverOne(rackA, stationA);
+        yield return DeliverOne(rackA, stationA, 0);
         racksReady = true;               // 第一盘到位就开码，第二盘在后台继续送
-        yield return DeliverOne(rackB, stationB);
+        yield return DeliverOne(rackB, stationB, 1);
         Debug.Log("[RobotPalletizer] 备用料架已就位");
     }
 
-    IEnumerator DeliverOne(Transform rack, Vector3 station)
+    IEnumerator DeliverOne(Transform rack, Vector3 station, int which)
     {
         if (rack == null || agvPool == null || agvPool.Length == 0) yield break;
         Quaternion rackRot0 = rack.rotation;   // 送到的料架也要摆正
@@ -696,6 +758,9 @@ public class RobotPalletizer : MonoBehaviour
         rack.SetParent(palletGroup, true);
         rack.position = new Vector3(station.x, rack.position.y, station.z);
         rack.rotation = rackRot0;   // 摆正
+        // 备用料架是全局库存，尺寸/高度可能和本工位不一致（第二套整体放大 1.15 倍），
+        // 先按本工位参考导轨适配，再对齐导轨位置
+        FitRackToStation(rack, which);
         // 让送来的导轨正好落在原工位导轨的位置（料架组里的导轨子物体有偏移）
         Transform railChild = null;
         foreach (Transform c in rack) if (c.name.StartsWith("码垛导轨")) { railChild = c; break; }
@@ -712,6 +777,36 @@ public class RobotPalletizer : MonoBehaviour
         SetCarBusy(agvT, false);
     }
 
+    /// <summary>
+    /// 把 AGV 送来的备用料架适配到工位。备用料架是全局库存，可能和本工位不是同一尺寸
+    /// （第二套单元整体放大 1.15 倍，送来的料架却还是第一套尺寸），直接放上工位会矮一截，
+    /// 机器人按槽位放的箱子就整垛悬空。这里按工位参考导轨的水平尺寸缩放，并把托盘顶面
+    /// 抬到该工位的槽位基准面，保证箱子落上去正好坐在托盘上。
+    /// </summary>
+    void FitRackToStation(Transform rack, int which)
+    {
+        if (rack == null || which < 0 || which > 1) return;
+        Transform pal = null;
+        foreach (Transform c in rack) if (c.name.StartsWith("托盘")) { pal = c; break; }
+        // 工位自带的导轨没有内嵌托盘（托盘单独摆在 palletGroup 里），本来就对，不用适配
+        if (pal == null) return;
+        if (stationFoot[which] > 0.01f)
+        {
+            Bounds rb = BoundsOf(rack.gameObject);
+            float foot = Mathf.Max(rb.size.x, rb.size.z);
+            float k = foot > 0.01f ? stationFoot[which] / foot : 1f;
+            k = Mathf.Clamp(k, 0.85f, 1.25f);
+            if (Mathf.Abs(k - 1f) > 0.005f) rack.localScale = rack.localScale * k;
+        }
+        Bounds pb = BoundsOf(pal.gameObject);
+        float dy = stationSurface[which] - pb.max.y;
+        if (Mathf.Abs(dy) > 1e-4f) rack.position += Vector3.up * dy;
+        if (logSolve)
+            Debug.Log("[RobotPalletizer] 料架适配工位" + (which == 0 ? "A" : "B") +
+                      "：托盘顶 " + pb.max.y.ToString("F3") + " -> " + stationSurface[which].ToString("F3") +
+                      "（抬降 " + (dy * 1000f).ToString("F1") + "mm）");
+    }
+
     /// <summary>送新料架到工位，送到后把它设为下一轮的工作料架。</summary>
     IEnumerator DeliverAndArm(Transform rack, Vector3 station, int which)
     {
@@ -719,7 +814,7 @@ public class RobotPalletizer : MonoBehaviour
         bool occupied = RackAtStation(station);
         if (occupied) Debug.LogWarning("[RobotPalletizer] 送料警告：工位" + side + " 上还有料架，却又送来一套");
         Debug.Log("[RobotPalletizer] 送空料架开始 -> 工位" + side + "（原工位有料架=" + occupied + "）");
-        yield return DeliverOne(rack, station);
+        yield return DeliverOne(rack, station, which);
         Transform pal = null;
         foreach (Transform c in rack) if (c.name.StartsWith("托盘")) { pal = c; break; }
         if (which == 0) { rackA = rack; palletA = pal; }
@@ -891,7 +986,7 @@ public class RobotPalletizer : MonoBehaviour
         else
         {
             Transform spare = which == 0 ? spareA : spareB;
-            if (spare != null) StartCoroutine(DeliverOne(spare, spot));
+            if (spare != null) StartCoroutine(DeliverOne(spare, spot, which));
         }
     }
 
@@ -926,24 +1021,25 @@ public class RobotPalletizer : MonoBehaviour
         {
             t += Time.deltaTime / Mathf.Max(0.05f, dur);
             float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t));
-            agvT.position = new Vector3(Mathf.Lerp(from.x, to.x, k), from.y, Mathf.Lerp(from.z, to.z, k));
+            agvT.position = ClampToHall(new Vector3(Mathf.Lerp(from.x, to.x, k), from.y, Mathf.Lerp(from.z, to.z, k)));
             yield return null;
         }
-        agvT.position = new Vector3(to.x, from.y, to.z);
+        agvT.position = ClampToHall(new Vector3(to.x, from.y, to.z));
     }
 
     /// <summary>收集 AGV 行驶区域里、会挡到车身的场景模型（够高、在地面附近）。</summary>
     void BuildAgvObstacles()
     {
         agvObstacles.Clear();
+        float offX = worldOffset.x, offZ = worldOffset.z, offY = worldOffset.y;
         foreach (var r in Resources.FindObjectsOfTypeAll<Renderer>())
         {
             if (r == null || !r.enabled || !r.gameObject.activeInHierarchy || !r.gameObject.scene.IsValid()) continue;
             var b = r.bounds;
-            if (b.center.x < -127f || b.center.x > -111f || b.center.z < -49f || b.center.z > -29f) continue;
+            if (b.center.x < -127f + offX || b.center.x > -111f + offX || b.center.z < -49f + offZ || b.center.z > -29f + offZ) continue;
             if (b.size.y < 0.03f) continue;                 // 地面/车道贴图
-            if (b.max.y < 93.34f) continue;                 // 太矮：平台、坡道、托盘
-            if (b.min.y > 93.36f) continue;                 // 太高：架空结构
+            if (b.max.y < 93.34f + offY) continue;          // 太矮：平台、坡道、托盘
+            if (b.min.y > 93.36f + offY) continue;          // 太高：架空结构
             Transform tr = r.transform;
             string nm = tr.gameObject.name;
             if (nm.StartsWith("AGV") || nm.StartsWith("码垛导轨") || nm.StartsWith("托盘") || nm.StartsWith("FeedBox")) continue;
@@ -958,8 +1054,9 @@ public class RobotPalletizer : MonoBehaviour
             for (int i = 0; i < LaneRects.Length; i++)
             {
                 Vector4 l = LaneRects[i];   // minX, minZ, maxX, maxZ
-                float ox = Mathf.Min(b.max.x, l.z) - Mathf.Max(b.min.x, l.x);
-                float oz = Mathf.Min(b.max.z, l.w) - Mathf.Max(b.min.z, l.y);
+                float minX = l.x + offX, minZ = l.y + offZ, maxX = l.z + offX, maxZ = l.w + offZ;
+                float ox = Mathf.Min(b.max.x, maxX) - Mathf.Max(b.min.x, minX);
+                float oz = Mathf.Min(b.max.z, maxZ) - Mathf.Max(b.min.z, minZ);
                 if (ox > 0.03f && oz > 0.03f) { onLane = true; break; }
             }
             if (!onLane) continue;
@@ -974,9 +1071,9 @@ public class RobotPalletizer : MonoBehaviour
         bool iAmBusy = IsCarBusy(agvT);
         Vector3 move = p - agvT.position; move.y = 0f;
         Vector3 moveDir = move.sqrMagnitude > 1e-6f ? move.normalized : agvT.forward;
-        for (int i = 0; i < agvPool.Length; i++)
+        for (int i = 0; i < allAgvs.Count; i++)
         {
-            var o = agvPool[i];
+            var o = allAgvs[i];
             if (o == null || o == agvT) continue;
             bool oBusy = IsCarBusy(o);
             // 任务车和空闲车互相不判障：各走各的，谁也不等谁
@@ -1009,8 +1106,12 @@ public class RobotPalletizer : MonoBehaviour
         agvRoutePoints.Clear();
         if (agvRouteRoot == null)
         {
-            var go = GameObject.Find("AGV路径");
-            if (go != null) agvRouteRoot = go.transform;
+            if (cellRoot != null) agvRouteRoot = FindDeep(cellRoot, "AGV路径");
+            if (agvRouteRoot == null)
+            {
+                var go = GameObject.Find("AGV路径");
+                if (go != null) agvRouteRoot = go.transform;
+            }
         }
         if (agvRouteRoot != null)
             foreach (Transform c in agvRouteRoot)
@@ -1035,11 +1136,11 @@ public class RobotPalletizer : MonoBehaviour
     /// <summary>沿绿道环线单向走到离目标最近的环线点，再短距离直线进位（所有车同向，不会顶头）。</summary>
     IEnumerator DriveViaRoute(Transform agvT, Vector3 target, float timeout)
     {
-        // 目标就在附近时直接开过去。沿单行道绕回去可能要跑大半圈，
-        // 看起来就像“送料车不送货、在绕圈”。只有正前方有对向来车时才老老实实走环线。
+        // 目标就在旁边时直接开过去（短距离泊车进位）。但凡要跑一段路的，一律沿单行道环线走——
+        // 否则车会斜穿货垛区/车间空地，看起来不是“沿绿色道路行驶”。
         Vector3 flat = new Vector3(target.x - agvT.position.x, 0f, target.z - agvT.position.z);
         float direct = flat.magnitude;
-        if (direct < 5.5f)
+        if (direct < 2.5f)
         {
             Vector3 ddir = direct > 1e-4f ? flat / direct : agvT.forward;
             bool oncoming = false;
@@ -1082,7 +1183,7 @@ public class RobotPalletizer : MonoBehaviour
         float bd = float.MaxValue;
         for (int i = 0; i < CruiseLoop.Length; i++)
         {
-            Vector3 d = CruiseLoop[i] - p;
+            Vector3 d = LoopPoint(i) - p;
             d.y = 0f;
             float m = d.sqrMagnitude;
             if (m < bd) { bd = m; best = i; }
@@ -1092,7 +1193,15 @@ public class RobotPalletizer : MonoBehaviour
 
     Vector3 LoopPoint(int i)
     {
-        return new Vector3(CruiseLoop[i].x, agvGroundY, CruiseLoop[i].z);
+        return new Vector3(CruiseLoop[i].x + worldOffset.x, agvGroundY, CruiseLoop[i].z + worldOffset.z);
+    }
+
+    /// <summary>把车辆位置夹在车间范围内：任何情况下都不许开出车间场景。</summary>
+    static Vector3 ClampToHall(Vector3 p)
+    {
+        p.x = Mathf.Clamp(p.x, hallMinX, hallMaxX);
+        p.z = Mathf.Clamp(p.z, hallMinZ, hallMaxZ);
+        return p;
     }
 
     // 绿色通道巡游环线（简洁闭环，无死路、不回头）
@@ -1131,19 +1240,23 @@ public class RobotPalletizer : MonoBehaviour
 
     /// <summary>空闲车沿绿色通道单向巡游；被任务占用（busy）时停下让位。</summary>
     /// <summary>跟车减速系数：前方 4m 内有车时按距离减速，避免几台车贴成一串。</summary>
-    /// <summary>车辆优先级：正在执行搬运任务的 > 空闲巡游的；同级按池内序号。用来拆“两车互相让行”的死锁。</summary>
+    /// <summary>
+    /// 车辆优先级：正在执行搬运任务的 > 空闲巡游的。
+    /// 同级必须用全局一致的编号（实例号），两套单元共用环线时，
+    /// 两边算出的先后才相反互补——否则会互相认为“对方会让我”，双双停死。
+    /// </summary>
     int CarPriority(Transform c)
     {
-        return (IsCarBusy(c) ? 100 : 0) + (agvPool.Length - AgvIndexOf(c));
+        return (IsCarBusy(c) ? 1 << 30 : 0) + (c.GetInstanceID() & 0x3fffffff);
     }
 
     float FollowFactor(Transform car, Vector3 dir)
     {
         float bestGap = float.MaxValue;
         bool iAmBusy = IsCarBusy(car);
-        for (int i = 0; i < agvPool.Length; i++)
+        for (int i = 0; i < allAgvs.Count; i++)
         {
-            var o = agvPool[i];
+            var o = allAgvs[i];
             if (o == null || o == car) continue;
             // 任务车和空闲车互相不等待：各走各的，只有同类型车辆之间才跟车/互让。
             // 否则空闲车会在路口等任务车，看起来像卡住。
@@ -1173,7 +1286,7 @@ public class RobotPalletizer : MonoBehaviour
         float best = float.MaxValue;
         for (int i = 0; i < CruiseLoop.Length; i++)
         {
-            Vector3 d = CruiseLoop[i] - car.position; d.y = 0f;
+            Vector3 d = LoopPoint(i) - car.position; d.y = 0f;
             if (d.sqrMagnitude < best) { best = d.sqrMagnitude; wp = i; }
         }
         wp = (wp + 1) % CruiseLoop.Length;   // 进入环线时朝下一个点开，保证顺着车流方向
@@ -1194,7 +1307,7 @@ public class RobotPalletizer : MonoBehaviour
                 wp = (NearestLoopIndex(car.position) + 1) % CruiseLoop.Length;
             }
             {
-                Vector3 wpPos = new Vector3(CruiseLoop[wp].x, agvGroundY, CruiseLoop[wp].z);
+                Vector3 wpPos = LoopPoint(wp);
                 Vector3 flat = wpPos - car.position; flat.y = 0f;
                 float d = flat.magnitude;
                 if (d < 0.2f)
@@ -1214,7 +1327,7 @@ public class RobotPalletizer : MonoBehaviour
                         Vector3 nose = car.forward;
                         nose.y = 0f;
                         if (Vector3.Angle(nose, dir) < 20f)
-                            car.position = Vector3.MoveTowards(car.position, wpPos, step);
+                            car.position = ClampToHall(Vector3.MoveTowards(car.position, wpPos, step));
                     }
                     // 被挡就原地等，不转向、不绕行、不穿模
                 }
@@ -1251,7 +1364,7 @@ public class RobotPalletizer : MonoBehaviour
                     // 必须朝目标点本身走。若朝“前方 1 米”走，步长大于剩余距离时会冲过目标，
                     // 下一帧目标又在身后，车就会围着路径点左右振荡、永远到不了，连累后车一起堵死。
                     Vector3 goal = new Vector3(target.x, agvT.position.y, target.z);
-                    agvT.position = Vector3.MoveTowards(agvT.position, goal, step);
+                    agvT.position = ClampToHall(Vector3.MoveTowards(agvT.position, goal, step));
                 }
             }
             // 被挡就原地等，不绕行、不穿模

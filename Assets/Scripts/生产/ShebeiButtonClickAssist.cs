@@ -19,24 +19,27 @@ namespace Daima
         const float HitRadiusPixels = 90f;
         const string CanvasKeyword = "shebei";
 
-        static Canvas canvas;
+        static readonly List<Canvas> canvases = new List<Canvas>();
         static Button[] buttons;
         static readonly List<RaycastResult> RaycastResults = new List<RaycastResult>();
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Init()
         {
-            canvas = FindCanvas();
-            if (canvas == null)
+            // 场景里有多个名字带 shebei 的画布（Canvas shebei、生产动画 shebei…），
+            // 不能只取第一个：之前取到未激活的 生产动画 shebei（5 个按钮），
+            // Canvas shebei 的 -500 点击边距没被收缩，点哪个图标都可能打开别的面板。
+            canvases.Clear();
+            foreach (Canvas c in Object.FindObjectsOfType<Canvas>(true))
             {
-                Debug.LogWarning("[ShebeiButtonClickAssist] 没找到 Canvas shebei，点击兜底不启用。");
-                return;
+                if (c == null) continue;
+                if (c.name.ToLowerInvariant().Contains(CanvasKeyword))
+                    canvases.Add(c);
             }
 
-            buttons = canvas.GetComponentsInChildren<Button>(true);
-            if (buttons.Length == 0)
+            if (canvases.Count == 0)
             {
-                Debug.LogWarning("[ShebeiButtonClickAssist] Canvas shebei 下没有 Button，点击兜底不启用。");
+                Debug.LogWarning("[ShebeiButtonClickAssist] 没找到 Canvas shebei，点击兜底不启用。");
                 return;
             }
 
@@ -44,19 +47,33 @@ namespace Daima
             // 透明区域会互相盖住，点 A 却命中 B 的透明区，打开错误的面板。
             // 这里把每个按钮的 Raycast 区域按图片里可见内容的包围盒收缩，
             // 透明边不再抢点击；点在按钮附近但没点中时，下面的兜底仍会选最近的按钮。
-            for (int i = 0; i < buttons.Length; i++)
+            List<Button> allButtons = new List<Button>();
+            for (int c = 0; c < canvases.Count; c++)
             {
-                Image image = buttons[i].targetGraphic as Image;
-                if (image == null) image = buttons[i].GetComponent<Image>();
-                if (image == null || image.rectTransform == null) continue;
+                Button[] found = canvases[c].GetComponentsInChildren<Button>(true);
+                allButtons.AddRange(found);
 
-                Vector4 pad = PaddingOf(image.sprite);   // (左, 下, 右, 上)，都是 0~1
-                Rect rect = image.rectTransform.rect;
-                image.raycastPadding = new Vector4(
-                    pad.x * rect.width,
-                    pad.y * rect.height,
-                    pad.z * rect.width,
-                    pad.w * rect.height);
+                for (int i = 0; i < found.Length; i++)
+                {
+                    Image image = found[i].targetGraphic as Image;
+                    if (image == null) image = found[i].GetComponent<Image>();
+                    if (image == null || image.rectTransform == null) continue;
+
+                    Vector4 pad = PaddingOf(image.sprite);   // (左, 下, 右, 上)，都是 0~1
+                    Rect rect = image.rectTransform.rect;
+                    image.raycastPadding = new Vector4(
+                        pad.x * rect.width,
+                        pad.y * rect.height,
+                        pad.z * rect.width,
+                        pad.w * rect.height);
+                }
+            }
+
+            buttons = allButtons.ToArray();
+            if (buttons.Length == 0)
+            {
+                Debug.LogWarning("[ShebeiButtonClickAssist] shebei 画布下没有 Button，点击兜底不启用。");
+                return;
             }
 
             // Canvas main3 顶层的 Image / Image (1)… 和背景画布的全屏图挡在设备按钮前面，
@@ -66,7 +83,7 @@ namespace Daima
             GameObject runner = new GameObject("[ShebeiButtonClickAssist]");
             Object.DontDestroyOnLoad(runner);
             runner.AddComponent<Runner>();
-            Debug.Log("[ShebeiButtonClickAssist] 已启用：按钮 " + buttons.Length +
+            Debug.Log("[ShebeiButtonClickAssist] 已启用：画布 " + canvases.Count + " 个，按钮 " + buttons.Length +
                 " 个，已关闭上层装饰图射线，点击区域收缩到可见内容，附近 90 像素内兜底选择最近按钮。");
         }
 
@@ -121,6 +138,9 @@ namespace Daima
                     case "5": return new Vector4(0.3848f, 0.3919f, 0.3789f, 0.3783f);
                     case "6": return new Vector4(0.3809f, 0.3919f, 0.3815f, 0.3783f);
                     case "7": return new Vector4(0.3835f, 0.3919f, 0.3835f, 0.3783f);
+                    // AGV 生成图（透明边比编号图小）
+                    case "jimeng-2026-12-04-1010-d7d33a0155d3c1cde8455e78fb566006生成一个相同风格_":
+                        return new Vector4(0.2845f, 0.2949f, 0.2845f, 0.3118f);
                 }
             }
             return new Vector4(0.25f, 0.25f, 0.25f, 0.25f);
@@ -165,12 +185,13 @@ namespace Daima
             return false;
         }
 
-        static Canvas FindCanvas()
+        /// <summary>当前正在显示的 shebei 画布（页签切换后可能有多个，取激活的那个）。</summary>
+        static Canvas ActiveCanvas()
         {
-            foreach (Canvas c in Object.FindObjectsOfType<Canvas>(true))
+            for (int i = 0; i < canvases.Count; i++)
             {
-                if (c != null && c.name.ToLowerInvariant().Contains(CanvasKeyword))
-                    return c;
+                if (canvases[i] != null && canvases[i].isActiveAndEnabled)
+                    return canvases[i];
             }
             return null;
         }
@@ -181,7 +202,8 @@ namespace Daima
             {
                 if (!Input.GetMouseButtonDown(0)) return;
                 if (EventSystem.current == null) return;
-                if (canvas == null || !canvas.isActiveAndEnabled) return;
+                Canvas activeCanvas = ActiveCanvas();
+                if (activeCanvas == null) return;
 
                 // 鼠标下面是别的 UI 时不要穿透。但 Canvas main3 / 背景画布 上的
                 // 装饰图（Image、Image (1)…）没有点击处理，却挡在最前面，
@@ -207,7 +229,7 @@ namespace Daima
                     if (!IsDecoration(top)) return;
                 }
 
-                Camera cam = canvas.worldCamera != null ? canvas.worldCamera : Camera.main;
+                Camera cam = activeCanvas.worldCamera != null ? activeCanvas.worldCamera : Camera.main;
                 if (cam == null) return;
 
                 Vector2 mouse = Input.mousePosition;
