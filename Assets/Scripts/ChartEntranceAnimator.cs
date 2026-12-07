@@ -44,6 +44,22 @@ namespace Daima
         [Header("折线逐段绘制间隔（安环能耗页）")]
         public float segmentStagger = 0.008f;
 
+        [Header("Canvas left2 图表入场加速倍数（1 = 不变）")]
+        public float left2Speed = 2.2f;
+
+        bool IsLeft2(RectTransform rt)
+        {
+            if (rt == null) return false;
+            for (Transform t = rt; t != null; t = t.parent)
+                if (t.name == "Canvas left2") return true;
+            return false;
+        }
+
+        float SpeedOf(RectTransform rt)
+        {
+            return IsLeft2(rt) && left2Speed > 0.01f ? left2Speed : 1f;
+        }
+
         // 第一次播放时记录原始尺寸/位置/透明度，之后切页回来仍然使用同一套原始值
         readonly Dictionary<RectTransform, Vector2> barSize = new Dictionary<RectTransform, Vector2>();
         readonly Dictionary<RectTransform, Vector2> barPosition = new Dictionary<RectTransform, Vector2>();
@@ -95,12 +111,18 @@ namespace Daima
         {
             yield return null;
 
-            StartCoroutine(GrowBars(page));
+            int pageIndex = PageIndexOf(page != null ? page.name : null);
+
+            // main2 的柱子（Bar / bar）统一交给下面的 GrowFlatBars 同时生长。
+            // 这里若再跑 GrowBars（精确匹配 "Bar"），两个协程会同时驱动同一批柱子：
+            // GrowBars 先把它们压成 0 高并置透明，GrowFlatBars 注册到的就是 0 尺寸，
+            // 整段动画把柱子一直压在 0 高，最先开始的「第一根柱子」表现最明显——
+            // 不动、不显示，直到动画末段才突然弹出。
+            if (pageIndex != 2) StartCoroutine(GrowBars(page));
             StartCoroutine(SlideFills(page));
             StartCoroutine(GrowRings(page));
 
             // 数据大屏（main2）：环形仪表充能、条形生长、热力格/散点弹出、折线逐段绘制
-            int pageIndex = PageIndexOf(page != null ? page.name : null);
             if (pageIndex == 2)
             {
                 StartCoroutine(ChargeEnergyRings(page));
@@ -458,7 +480,17 @@ namespace Daima
 
             yield return new WaitForSeconds(startDelay);
 
-            float total = growDuration + stagger * (n - 1);
+            float[] dur = new float[n];
+            float[] delay = new float[n];
+            float total = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float s = SpeedOf(bars[i]);
+                dur[i] = growDuration / s;
+                delay[i] = stagger * i / s;
+                total = Mathf.Max(total, delay[i] + dur[i]);
+            }
+
             float elapsed = 0f;
             while (elapsed < total)
             {
@@ -469,7 +501,7 @@ namespace Daima
                     RectTransform rt = bars[i];
                     if (rt == null) continue;
 
-                    float t = Mathf.Clamp01((elapsed - stagger * i) / growDuration);
+                    float t = Mathf.Clamp01((elapsed - delay[i]) / dur[i]);
                     float e = EaseOutCubic(t);
 
                     rt.sizeDelta = new Vector2(size[i].x, size[i].y * e);
@@ -524,7 +556,17 @@ namespace Daima
 
             yield return new WaitForSeconds(startDelay);
 
-            float total = growDuration + stagger * (n - 1);
+            float[] dur = new float[n];
+            float[] delay = new float[n];
+            float total = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float s = SpeedOf(fills[i]);
+                dur[i] = growDuration / s;
+                delay[i] = stagger * i / s;
+                total = Mathf.Max(total, delay[i] + dur[i]);
+            }
+
             float elapsed = 0f;
             while (elapsed < total)
             {
@@ -535,7 +577,7 @@ namespace Daima
                     RectTransform rt = fills[i];
                     if (rt == null) continue;
 
-                    float t = Mathf.Clamp01((elapsed - stagger * i) / growDuration);
+                    float t = Mathf.Clamp01((elapsed - delay[i]) / dur[i]);
                     float e = EaseOutCubic(t);
 
                     rt.sizeDelta = new Vector2(size[i].x * e, size[i].y);
@@ -620,15 +662,24 @@ namespace Daima
 
             yield return new WaitForSeconds(startDelay);
 
-            int groups = groupCount + 1;
-            float total = ringDuration + ringStagger * Mathf.Max(0, groups - 1);
+            float[] dur = new float[n];
+            float[] delay = new float[n];
+            float total = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float s = SpeedOf(arcs[i]);
+                dur[i] = ringDuration / s;
+                delay[i] = ringStagger * group[i] / s;
+                total = Mathf.Max(total, delay[i] + dur[i]);
+            }
+            for (int i = 0; i < tracks.Count; i++)
+                total = Mathf.Max(total, ringDuration / SpeedOf(tracks[i]));
+
             float elapsed = 0f;
 
             while (elapsed < total)
             {
                 elapsed += Time.deltaTime;
-
-                float globalE = EaseOutCubic(Mathf.Clamp01(elapsed / ringDuration));
 
                 for (int i = 0; i < n; i++)
                 {
@@ -638,7 +689,7 @@ namespace Daima
                     Image arc = rt.GetComponent<Image>();
                     if (arc == null) continue;
 
-                    float t = Mathf.Clamp01((elapsed - ringStagger * group[i]) / ringDuration);
+                    float t = Mathf.Clamp01((elapsed - delay[i]) / dur[i]);
                     float e = EaseOutCubic(t);
 
                     arc.fillAmount = target[i] * e;
@@ -651,7 +702,11 @@ namespace Daima
                     if (rt == null) continue;
 
                     Image track = rt.GetComponent<Image>();
-                    if (track != null) SetAlpha(track, tracksAlpha[i] * globalE);
+                    if (track != null)
+                    {
+                        float td = ringDuration / SpeedOf(rt);
+                        SetAlpha(track, tracksAlpha[i] * EaseOutCubic(Mathf.Clamp01(elapsed / td)));
+                    }
                 }
 
                 yield return AnimFrame();
@@ -733,13 +788,24 @@ namespace Daima
 
             yield return new WaitForSeconds(startDelay);
 
-            float total = ringDuration + ringStagger * Mathf.Max(0, arcs.Count - 1);
+            float[] dur = new float[arcs.Count];
+            float[] delay = new float[arcs.Count];
+            float total = 0f;
+            for (int i = 0; i < arcs.Count; i++)
+            {
+                float s = SpeedOf(arcs[i]);
+                dur[i] = ringDuration / s;
+                delay[i] = ringStagger * i / s;
+                total = Mathf.Max(total, delay[i] + dur[i]);
+            }
+            for (int i = 0; i < tracks.Count; i++)
+                total = Mathf.Max(total, ringDuration / SpeedOf(tracks[i]));
+
             float elapsed = 0f;
 
             while (elapsed < total)
             {
                 elapsed += Time.deltaTime;
-                float globalE = EaseOutCubic(Mathf.Clamp01(elapsed / ringDuration));
 
                 for (int i = 0; i < arcs.Count; i++)
                 {
@@ -749,7 +815,7 @@ namespace Daima
                     Image arc = rt.GetComponent<Image>();
                     if (arc == null) continue;
 
-                    float t = Mathf.Clamp01((elapsed - ringStagger * i) / ringDuration);
+                    float t = Mathf.Clamp01((elapsed - delay[i]) / dur[i]);
                     float e = EaseOutCubic(t);
 
                     arc.fillAmount = target[i] * e;
@@ -762,7 +828,11 @@ namespace Daima
                     if (rt == null) continue;
 
                     Image track = rt.GetComponent<Image>();
-                    if (track != null) SetAlpha(track, tracksAlpha[i] * globalE);
+                    if (track != null)
+                    {
+                        float td = ringDuration / SpeedOf(rt);
+                        SetAlpha(track, tracksAlpha[i] * EaseOutCubic(Mathf.Clamp01(elapsed / td)));
+                    }
                 }
 
                 yield return AnimFrame();
@@ -844,7 +914,17 @@ namespace Daima
             yield return new WaitForSeconds(startDelay);
 
             float stagger = simultaneous ? 0f : flatBarStagger;
-            float total = flatBarDuration + stagger * Mathf.Max(0, n - 1);
+            float[] dur = new float[n];
+            float[] delay = new float[n];
+            float total = 0f;
+            for (int i = 0; i < n; i++)
+            {
+                float s = SpeedOf(all[i]);
+                dur[i] = flatBarDuration / s;
+                delay[i] = stagger * i / s;
+                total = Mathf.Max(total, delay[i] + dur[i]);
+            }
+
             float elapsed = 0f;
 
             while (elapsed < total)
@@ -856,7 +936,7 @@ namespace Daima
                     RectTransform rt = all[i];
                     if (rt == null) continue;
 
-                    float t = Mathf.Clamp01((elapsed - stagger * i) / flatBarDuration);
+                    float t = Mathf.Clamp01((elapsed - delay[i]) / dur[i]);
                     float e = EaseOutCubic(t);
 
                     if (IsVertical(size[i]))

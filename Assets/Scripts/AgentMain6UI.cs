@@ -1437,7 +1437,12 @@ public static class AgentMain6UI
                                    Action<string, Text> onSpeak, Action<string, Text> onCopy)
     {
         float available = ResolveAvailableWidth(content);
-        float maxBubble = Mathf.Min(920f, Mathf.Max(360f, available - 70f));
+        bool hasTable = MarkdownTableUI.ContainsTable(text);
+
+        // 带表格的回答允许更宽的气泡，否则 5~6 列会被挤成一团。
+        float maxBubble = hasTable
+            ? Mathf.Min(1180f, Mathf.Max(420f, available - 70f))
+            : Mathf.Min(920f, Mathf.Max(360f, available - 70f));
 
         GameObject row = NewRow(content, 120f, "AiMessage");
         RectTransform rowRect = row.GetComponent<RectTransform>();
@@ -1455,17 +1460,33 @@ public static class AgentMain6UI
         bubble.raycastTarget = false;
         AtTL(bubble.rectTransform, 52f, 24f, maxBubble, 60f);
 
-        Text body = Tx(bubble.rectTransform, "Text", text, BodyFontSize, TextMain,
-                       TextAnchor.UpperLeft, FontStyle.Normal, font);
-        Stretch(body.rectTransform, 18f, 14f, 18f, 14f);
-        body.lineSpacing = 1.3f;
-        body.horizontalOverflow = HorizontalWrapMode.Wrap;
-        body.verticalOverflow = VerticalWrapMode.Overflow;
+        float bubbleW;
+        float bubbleH;
 
-        Vector2 measured = MeasureText(body, text, Mathf.Max(80f, maxBubble - 36f));
-        float bubbleW = Mathf.Clamp(measured.x + 36f, 150f, maxBubble);
-        float bubbleH = Mathf.Max(measured.y + 30f, 58f);
-        bubble.rectTransform.sizeDelta = new Vector2(bubbleW, bubbleH);
+        if (hasTable)
+        {
+            float innerWidth, innerHeight;
+            MarkdownTableUI.Build(bubble.rectTransform, font, text, maxBubble - 36f,
+                                   out innerWidth, out innerHeight);
+
+            bubbleW = Mathf.Clamp(innerWidth + 36f, 150f, maxBubble);
+            bubbleH = Mathf.Max(innerHeight + 28f, 58f);
+            bubble.rectTransform.sizeDelta = new Vector2(bubbleW, bubbleH);
+        }
+        else
+        {
+            Text body = Tx(bubble.rectTransform, "Text", text, BodyFontSize, TextMain,
+                           TextAnchor.UpperLeft, FontStyle.Normal, font);
+            Stretch(body.rectTransform, 18f, 14f, 18f, 14f);
+            body.lineSpacing = 1.3f;
+            body.horizontalOverflow = HorizontalWrapMode.Wrap;
+            body.verticalOverflow = VerticalWrapMode.Overflow;
+
+            Vector2 measured = MeasureText(body, text, Mathf.Max(80f, maxBubble - 36f));
+            bubbleW = Mathf.Clamp(measured.x + 36f, 150f, maxBubble);
+            bubbleH = Mathf.Max(measured.y + 30f, 58f);
+            bubble.rectTransform.sizeDelta = new Vector2(bubbleW, bubbleH);
+        }
 
         float actionsY = 24f + bubbleH + 6f;
 

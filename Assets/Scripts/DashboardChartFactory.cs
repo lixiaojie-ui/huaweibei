@@ -908,9 +908,12 @@ namespace Daima
                         new Vector2(percentX, percent.rectTransform.anchoredPosition.y);
                 }
 
-                EnsureSegmentTooltip(track.GetComponent<Image>(), tooltip,
-                    row.process + "\n计划批次 " + row.planned + " 批\n完成批次 " + row.completed +
-                    " 批\n执行进度 " + row.RateText + "\n状态 " + row.status);
+                // 已由 ChartHoverBootstrap 挂上统一大号提示框时不再重复绑定，避免同时弹出两个提示
+                Image trackImage = track.GetComponent<Image>();
+                if (trackImage != null && trackImage.GetComponent<ChartHoverTooltipItem>() == null)
+                    EnsureSegmentTooltip(trackImage, tooltip,
+                        row.process + "\n计划批次 " + row.planned + " 批\n完成批次 " + row.completed +
+                        " 批\n执行进度 " + row.RateText + "\n状态 " + row.status);
             }
 
             float overall = totalPlanned > 0 ? totalCompleted * 100f / totalPlanned : 0f;
@@ -930,7 +933,7 @@ namespace Daima
             {
                 if (tip.panel != null)
                 {
-                    tip.panel.sizeDelta = new Vector2(226f, 100f);
+                    tip.panel.sizeDelta = new Vector2(375f, 100f);
 
                     var background = tip.panel.GetComponent<Image>();
                     if (background != null) background.raycastTarget = false;
@@ -938,8 +941,8 @@ namespace Daima
 
                 if (tip.label != null)
                 {
-                    tip.label.fontSize = Mathf.RoundToInt(12 * FontScale);
-                    tip.label.rectTransform.sizeDelta = new Vector2(212f, 90f);
+                    tip.label.fontSize = 18;
+                    tip.label.rectTransform.sizeDelta = new Vector2(361f, 90f);
                     tip.label.rectTransform.anchoredPosition = new Vector2(7f, -5f);
                 }
             }

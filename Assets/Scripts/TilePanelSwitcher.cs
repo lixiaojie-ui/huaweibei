@@ -22,6 +22,9 @@ namespace Daima
         /// <summary>当前显示的页面编号（1~6），供其他脚本判断是否处于某个页面。</summary>
         public static int CurrentIndex { get; private set; }
 
+        /// <summary>切页完成后触发，参数为新的页面编号。</summary>
+        public static event System.Action<int> PageChanged;
+
         static Dictionary<int, GameObject> currentPages;
         static List<ButtonEntry> currentEntries;
         static readonly List<RectTransform> navRects = new List<RectTransform>();
@@ -124,6 +127,7 @@ namespace Daima
             // 初始配色直接使用场景里保存的颜色，不再强制改成青色/白色，
             // 保证运行后的画面与运行前在场景里调好的完全一致。
             ChartEntranceAnimator.PlayPage(pages[initial]);
+            ApplyNavVisibility(initial);
         }
 
         /// <summary>外部脚本切页（例如关闭智能体页面后回到第一页）。</summary>
@@ -143,7 +147,30 @@ namespace Daima
             SetSelected(currentEntries, target);
             ChartEntranceAnimator.PlayPage(currentPages[target]);
 
+            if (PageChanged != null) PageChanged(target);
+
+            // 放在切页流程最后：避免其它 PageChanged 订阅者（如告警面板关闭时）
+            // 又把 circle / annulus 重新显示出来。
+            ApplyNavVisibility(target);
+
             Debug.Log("[TilePanelSwitcher] 切换到页面 " + target);
+        }
+
+        /// <summary>
+        /// main6（智能体页）打开后，把径向菜单的装饰环 circle / annulus 隐藏，其它页面恢复显示。
+        /// 装饰环被提到 sortingOrder 300 的最上层，若不隐藏会盖在智能体页面上。
+        /// </summary>
+        static void ApplyNavVisibility(int index)
+        {
+            bool visible = index != 6;
+            SetActiveDeep("circle", visible);
+            SetActiveDeep("annulus", visible);
+        }
+
+        static void SetActiveDeep(string objectName, bool active)
+        {
+            GameObject go = FindDeep(objectName);
+            if (go != null && go.activeSelf != active) go.SetActive(active);
         }
 
         /// <summary>把底部导航环单独提成最高层的 Canvas，页面内容再也盖不住它。</summary>

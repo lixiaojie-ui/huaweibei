@@ -53,6 +53,9 @@ namespace Daima
             // Canvas main6（智能体页）时背景工厂保持静止，滚轮/鼠标不再带动场景
             if (Daima.TilePanelSwitcher.CurrentIndex == 6) return;
 
+            // 设备管理页的监控模式打开期间冻结背景，监控按钮保持贴在建筑上
+            if (Daima.MonitorPanelController.PanelOpen && Daima.TilePanelSwitcher.CurrentIndex == 2) return;
+
             bool changed = false;
 
             if (Input.GetMouseButton(1))

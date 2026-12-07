@@ -112,7 +112,17 @@ namespace Daima
         {
             bounds = boundsRect;
             canvas = targetCanvas;
-            if (panel != null) panel.gameObject.SetActive(false);
+            if (label != null)
+            {
+                label.fontSize = Mathf.Max(label.fontSize, 18);
+                if (label.rectTransform != null)
+                    label.rectTransform.sizeDelta = new Vector2(361f, 90f);
+            }
+            if (panel != null)
+            {
+                panel.sizeDelta = new Vector2(375f, Mathf.Max(panel.sizeDelta.y, 100f));
+                panel.gameObject.SetActive(false);
+            }
         }
 
         public void Show(string content, Vector2 screenPosition)
@@ -120,6 +130,12 @@ namespace Daima
             if (panel == null || label == null) return;
 
             label.text = content;
+
+            // 字号放大后按文字实际高度撑开底框，避免被裁切
+            float needHeight = label.preferredHeight + 12f;
+            if (panel.sizeDelta.y < needHeight)
+                panel.sizeDelta = new Vector2(panel.sizeDelta.x, needHeight);
+
             panel.gameObject.SetActive(true);
             panel.SetAsLastSibling();
 
