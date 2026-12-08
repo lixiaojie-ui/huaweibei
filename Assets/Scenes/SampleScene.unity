@@ -84671,7 +84671,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &229457788
 RectTransform:
   m_ObjectHideFlags: 0
@@ -135634,7 +135634,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &367735484
 RectTransform:
   m_ObjectHideFlags: 0
@@ -186933,7 +186933,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &512902342
 RectTransform:
   m_ObjectHideFlags: 0
@@ -445137,7 +445137,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &1196953792
 RectTransform:
   m_ObjectHideFlags: 0
@@ -485835,7 +485835,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &1310731569
 RectTransform:
   m_ObjectHideFlags: 0
@@ -617559,7 +617559,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &1690676472
 RectTransform:
   m_ObjectHideFlags: 0
@@ -693597,7 +693597,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!224 &1896969139
 RectTransform:
   m_ObjectHideFlags: 0
@@ -783212,7 +783212,7 @@ PrefabInstance:
       objectReference: {fileID: 0}
     - target: {fileID: 455386232515601580, guid: bb433464ddcc3064896cde9987207e9c, type: 3}
       propertyPath: m_IsActive
-      value: 0
+      value: 1
       objectReference: {fileID: 0}
     - target: {fileID: 510560856048590226, guid: bb433464ddcc3064896cde9987207e9c, type: 3}
       propertyPath: m_OnClick.m_PersistentCalls.m_Calls.Array.size
